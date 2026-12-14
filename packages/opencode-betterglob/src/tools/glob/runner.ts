@@ -128,7 +128,7 @@ async function collectSearch(
       backend: 'rg',
       command,
       cwd: input.searchPath,
-      truncated: ended === 'limit',
+      truncated: stdout.overflowed(),
       timedOut: ended === 'timeout',
       cancelled: ended === 'cancel',
       incomplete:

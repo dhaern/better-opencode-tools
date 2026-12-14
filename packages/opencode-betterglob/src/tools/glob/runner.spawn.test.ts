@@ -100,15 +100,16 @@ test.each(['stdout', 'stderr'] as const)(
 );
 
 test('cancel retains late rows and diagnostics and uses 130 without an exit status', async () => {
-  const { child, run, controller, started, file } = await fixture(2);
+  const { child, run, controller, started, file } = await fixture();
   const pending = run();
   await started;
   controller.abort();
-  child.stdout?.emit('data', 'a.ts\0unfinished');
+  child.stdout?.emit('data', 'a.ts\0b.ts\0unfinished');
   child.stderr?.emit('data', 'late');
   child.emit('close', null, null);
   expect(await pending).toMatchObject({
     cancelled: true,
+    truncated: true,
     exitCode: 130,
     incomplete: true,
     files: [file],
@@ -163,6 +164,7 @@ test('a stalled cleanup preserves the timeout and ignores late completion', asyn
       queueMicrotask(() => {
         child.stdout?.emit('data', 'a.ts\0');
         controller.abort(timeout);
+        child.stdout?.emit('data', 'b.ts\0');
       });
       return {
         child,
@@ -179,6 +181,7 @@ test('a stalled cleanup preserves the timeout and ignores late completion', asyn
     files: [file],
     exitCode: 0,
     timedOut: true,
+    truncated: true,
     incomplete: true,
     error: expect.stringContaining('cleanup wait deadline exceeded'),
   });
@@ -332,10 +335,12 @@ test('only complete NUL records count, including across UTF-8 and overflow split
   for (const byte of Buffer.from('é.ts\0odd\nname.ts\0\0unfinished'))
     stream.write(Buffer.from([byte]));
   expect(overflow).not.toHaveBeenCalled();
+  expect(collected.overflowed()).toBe(false);
   const end = once(stream, 'end');
   stream.end('\0more\0fragment');
   await end;
   expect(overflow).toHaveBeenCalledTimes(1);
+  expect(collected.overflowed()).toBe(true);
   expect(collected.read()).toEqual(
     ['é.ts', 'odd\nname.ts'].map((name) => path.join(input.searchPath, name)),
   );

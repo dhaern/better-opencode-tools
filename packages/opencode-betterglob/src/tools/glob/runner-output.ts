@@ -41,5 +41,5 @@ export function collectMatchedPaths(
       start = end + 1;
     }
   });
-  return { read: () => files, stop };
+  return { read: () => files, overflowed: () => overflow, stop };
 }
