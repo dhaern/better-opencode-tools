@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { Plugin } from '@opencode/plugin';
 import type { Info } from '@opencode/plugin/promise/tool';
 import { type ToolDefinition, tool } from '@opencode-ai/plugin';
-import { containsPath, slash } from './paths';
+import { containsPath, permissionRelative, slash } from './paths';
 
 type Options = {
   args?: ToolDefinition['args'];
@@ -95,7 +95,9 @@ export function adaptTool(
                 (worktree !== path.parse(worktree).root &&
                   containsPath(worktree, absolute));
               return slash(
-                internal ? path.relative(directory, absolute) || '.' : absolute,
+                internal
+                  ? permissionRelative(directory, absolute) || '.'
+                  : absolute,
               );
             };
             const lexical = resource(String(ask.metadata.resolved_path));

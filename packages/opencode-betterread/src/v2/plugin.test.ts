@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { testHost } from '@better-opencode/internal/test/host';
@@ -118,12 +119,31 @@ test('checks the real path as well as the lexical path for symlink reads', async
   const dir = temp();
   writeFileSync(path.join(dir, '.env'), 'SECRET=value');
   symlinkSync('.env', path.join(dir, 'visible.txt'));
-  const { tool, asks, toolCtx } = await registered(dir);
+  const session =
+    process.platform === 'win32'
+      ? execFileSync(
+          'cmd.exe',
+          ['/d', '/u', '/c', 'for %I in (.) do @echo %~fsI'],
+          { cwd: dir, encoding: 'utf16le' },
+        ).trim()
+      : dir;
+  const { tool, asks, toolCtx } = await registered(session, { project: dir });
   await tool.execute({ path: 'visible.txt' }, toolCtx);
-  expect(asks.find((ask) => ask.action === 'read')).toMatchObject({
-    resources: ['visible.txt', '.env'],
-    save: ['*'],
-  });
+  expect(asks).toMatchObject([
+    {
+      action: 'read',
+      resources: ['visible.txt', '.env'],
+      save: ['*'],
+    },
+  ]);
+  if (session !== dir) {
+    const other = await registered(dir);
+    await other.tool.execute(
+      { path: path.join(session, '.env') },
+      other.toolCtx,
+    );
+    expect(other.asks).toMatchObject([{ action: 'read', resources: ['.env'] }]);
+  }
 });
 
 test('maps path and signed offsets to the reader and rejects negative directory offsets', async () => {

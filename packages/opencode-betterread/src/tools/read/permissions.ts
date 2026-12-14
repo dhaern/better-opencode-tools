@@ -3,6 +3,7 @@ import { resolveOpenCodeEffect } from '@better-opencode/internal/host/effects';
 import {
   containsPath,
   isEffectiveBoundary,
+  permissionRelative,
   slash,
 } from '@better-opencode/internal/host/paths';
 import type { ToolContext } from '@opencode-ai/plugin';
@@ -131,9 +132,10 @@ export async function askReadPermission(input: {
     const normalizedWorktree = normalizePermissionPathSeparators(worktree);
     const useWin32 =
       isWindowsStylePath(worktree) || isWindowsStylePath(accessPath);
-    const relative = useWin32
-      ? path.win32.relative(normalizedWorktree, accessPath)
-      : path.relative(normalizedWorktree, accessPath);
+    const relative =
+      useWin32 && process.platform !== 'win32'
+        ? path.win32.relative(normalizedWorktree, accessPath)
+        : permissionRelative(normalizedWorktree, accessPath);
     permissionPath = (useWin32 ? slash(relative) : relative) || '.';
   } else {
     permissionPath = accessPath;
