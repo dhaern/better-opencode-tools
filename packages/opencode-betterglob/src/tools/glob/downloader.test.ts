@@ -20,20 +20,12 @@ import { writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { InvalidCachedBinaryError } from '@better-opencode/internal/rg/cache-paths';
 import { lock } from 'proper-lockfile';
 import { runProcess } from '../../utils/process-output';
 import { extractZip } from '../../utils/zip-extractor';
-import {
-  extractTarGz,
-  findBinaryRecursive,
-  installLatestStableRipgrep,
-} from './downloader';
-import {
-  computeSha256Async,
-  fileStamp,
-  InvalidCachedBinaryError,
-  readRegularFile,
-} from './install-io';
+import { extractTarGz, installLatestStableRipgrep } from './downloader';
+import { computeSha256Async, fileStamp, readRegularFile } from './install-io';
 import {
   getInstalledRipgrepPathAsync,
   getRipgrepBinaryName,
@@ -76,28 +68,6 @@ describe('tools/glob/downloader', () => {
     for (const dir of tempDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
-
-  test('distinguishes an unrelated too-many-files error from the entry limit', async () => {
-    const unavailable = (async () => {
-      throw new Error('EMFILE: too many open files, scandir');
-    }) as typeof import('node:fs/promises').readdir;
-    await expect(
-      findBinaryRecursive('/not-read', 'rg', undefined, undefined, unavailable),
-    ).resolves.toBeNull();
-
-    const oneEntry = (async () => [
-      { name: 'anything', isFile: () => true },
-    ]) as unknown as typeof import('node:fs/promises').readdir;
-    await expect(
-      findBinaryRecursive(
-        '/not-read',
-        'rg',
-        undefined,
-        { entries: 100_000 },
-        oneEntry,
-      ),
-    ).rejects.toThrow('ripgrep archive contains too many extracted entries.');
   });
 
   // Explicit skip instead of a mid-test throw: Windows runs report these

@@ -3,6 +3,13 @@ import { join } from 'node:path';
 
 export type SearchTool = 'glob' | 'grep';
 
+export class InvalidCachedBinaryError extends Error {
+  constructor(detail: string, options?: ErrorOptions) {
+    super(detail, options);
+    this.name = 'InvalidCachedBinaryError';
+  }
+}
+
 export interface InstalledRipgrepMetadata {
   version: string;
   assetName: string;

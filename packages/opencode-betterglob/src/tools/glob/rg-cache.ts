@@ -3,6 +3,7 @@ import {
   binaryName,
   cacheDir,
   type InstalledRipgrepMetadata,
+  InvalidCachedBinaryError,
   metadataPath,
 } from '@better-opencode/internal/rg/cache-paths';
 import { throwIfAborted } from '../../utils/abort';
@@ -15,7 +16,6 @@ import { validatedStamps } from '../../utils/stamped-probe';
 import {
   computeSha256Async,
   fileStamp,
-  InvalidCachedBinaryError,
   MAX_CACHE_METADATA_BYTES,
   readRegularFile,
 } from './install-io';

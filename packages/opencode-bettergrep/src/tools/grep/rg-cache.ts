@@ -1,13 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { readFile as readFileAsync } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
@@ -114,12 +107,6 @@ function validateCachedBinary(binaryPath: string): void {
 
   assertBinarySha256(binarySha256, metadata.binarySha256);
   validateInstalledBinary(binaryPath);
-}
-
-export function ensureExecutable(binaryPath: string): void {
-  if (process.platform !== 'win32') {
-    chmodSync(binaryPath, 0o755);
-  }
 }
 
 function validateInstalledBinary(binaryPath: string): void {

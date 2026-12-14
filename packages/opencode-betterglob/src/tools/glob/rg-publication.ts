@@ -9,10 +9,13 @@ import {
   stat,
 } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { serializeMetadata } from '@better-opencode/internal/rg/cache-paths';
+import {
+  InvalidCachedBinaryError,
+  serializeMetadata,
+} from '@better-opencode/internal/rg/cache-paths';
 import type { lock } from 'proper-lockfile';
 import { raceSignal, throwIfAborted } from '../../utils/abort';
-import { InvalidCachedBinaryError, writeMetadataFile } from './install-io';
+import { writeMetadataFile } from './install-io';
 import { validateCachedBinaryAsync } from './rg-cache';
 
 // Lock only during publication; release late acquisitions after abort.

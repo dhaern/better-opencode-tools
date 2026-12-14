@@ -10,7 +10,7 @@
   ],
   "scripts": {
     "build": "sh ./scripts/run-workspaces.sh build",
-    "test": "sh ./scripts/run-workspaces.sh test",
+    "test": "bun test ./internal/test && sh ./scripts/run-workspaces.sh test",
     "typecheck": "bun run --cwd internal typecheck && sh ./scripts/run-workspaces.sh typecheck",
     "check": "bun run --cwd internal check && sh ./scripts/run-workspaces.sh check",
     "format": "bun run --cwd internal format && sh ./scripts/run-workspaces.sh format"
