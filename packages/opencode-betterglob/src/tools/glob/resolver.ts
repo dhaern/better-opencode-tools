@@ -1,3 +1,4 @@
+import { createInstallFlight } from '@better-opencode/internal/rg/install-flight';
 import which from 'which';
 import { AbortWaitError, raceSignal } from '../../utils/abort';
 import { logAsync } from '../../utils/logger';
@@ -39,14 +40,7 @@ interface GlobResolverDependencies {
   ) => void | Promise<void>;
 }
 
-interface SharedAutoInstallState {
-  promise: Promise<ResolvedGlobCli>;
-  controller: AbortController;
-  waiters: number;
-  settled: boolean;
-}
-
-let state: SharedAutoInstallState | null = null;
+const installs = createInstallFlight(installWithDiagnostics, race);
 const PROBE_TIMEOUT_MS = 5_000;
 const DEFAULT_DEPS: GlobResolverDependencies = {};
 
@@ -132,10 +126,6 @@ export async function resolveGlobCliAsync(
   return { path: RG_BINARY, backend: 'rg', source: 'missing-rg' };
 }
 
-function isResolved(cli: ResolvedGlobCli): boolean {
-  return cli.source !== 'missing-rg';
-}
-
 function isAbortLike(error: unknown): boolean {
   return (
     error instanceof AbortWaitError ||
@@ -147,79 +137,46 @@ function race<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   return raceSignal(promise, signal, { reason: () => new AbortWaitError() });
 }
 
-function release(current: SharedAutoInstallState): void {
-  current.waiters = Math.max(0, current.waiters - 1);
-
-  if (current.waiters > 0 || current.settled) return;
-  if (state === current) state = null;
-  current.controller.abort();
-}
-
-function wait(
-  current: SharedAutoInstallState,
-  signal?: AbortSignal,
+async function installWithDiagnostics(
+  deps: GlobResolverDependencies,
+  signal: AbortSignal,
 ): Promise<ResolvedGlobCli> {
-  current.waiters += 1;
-  let released = false;
-  const done = () => {
-    if (released) return;
-    released = true;
-    release(current);
-  };
-
-  return race(current.promise, signal).finally(done);
-}
-
-function create(deps: GlobResolverDependencies): SharedAutoInstallState {
   const install = deps.installLatestStableRipgrep ?? installLatestStableRipgrep;
-  const controller = new AbortController();
-  let current!: SharedAutoInstallState;
-  const promise = Promise.resolve().then(async () => {
-    try {
-      return {
-        path: await install(controller.signal),
-        backend: 'rg' as const,
-        source: 'managed-rg' as const,
-      };
-    } catch (error) {
-      if (isSupervisorError(error)) throw error;
-      if (isAbortLike(error) || controller.signal.aborted)
-        throw new AbortWaitError();
+  try {
+    return {
+      path: await install(signal),
+      backend: 'rg',
+      source: 'managed-rg',
+    };
+  } catch (error) {
+    if (isSupervisorError(error)) throw error;
+    if (isAbortLike(error) || signal.aborted) throw new AbortWaitError();
 
-      const logger = deps.logger ?? logAsync;
-      try {
-        const detail = error instanceof Error ? error.message : String(error);
-        const logged = logger(
-          'ripgrep auto-install failed and no fallback is allowed.',
-          { error: detail },
-          controller.signal,
-        );
-        await race(Promise.resolve(logged), controller.signal);
-      } catch {
-        // Logging must not mask the installation failure; late failures are
-        // observed by race even when the last waiter has cancelled.
-      }
-      let checked = '';
-      try {
-        const find = deps.findExecutableAsync ?? defaultFindExecutableAsync;
-        const system = await race(
-          find(RG_BINARY, controller.signal),
-          controller.signal,
-        );
-        checked = ` Checked: ${system ? `system rg at ${system} failed its --version check` : 'system rg not found on PATH'}; no valid managed rg.`;
-      } catch {
-        // The lookup only adds detail; the installation failure is reported regardless.
-      }
-      throw new Error(
-        `ripgrep (rg) is required for glob search and auto-install failed.${checked}${error instanceof Error && error.message.length > 0 ? ` Auto-install error: ${error.message}` : ''}`,
+    const logger = deps.logger ?? logAsync;
+    try {
+      const detail = error instanceof Error ? error.message : String(error);
+      const logged = logger(
+        'ripgrep auto-install failed and no fallback is allowed.',
+        { error: detail },
+        signal,
       );
-    } finally {
-      current.settled = true;
-      if (state === current) state = null;
+      await race(Promise.resolve(logged), signal);
+    } catch {
+      // Logging must not mask the installation failure; late failures are
+      // observed by race even when the last waiter has cancelled.
     }
-  });
-  current = { controller, waiters: 0, settled: false, promise };
-  return current;
+    let checked = '';
+    try {
+      const find = deps.findExecutableAsync ?? defaultFindExecutableAsync;
+      const system = await race(find(RG_BINARY, signal), signal);
+      checked = ` Checked: ${system ? `system rg at ${system} failed its --version check` : 'system rg not found on PATH'}; no valid managed rg.`;
+    } catch {
+      // The lookup only adds detail; the installation failure is reported regardless.
+    }
+    throw new Error(
+      `ripgrep (rg) is required for glob search and auto-install failed.${checked}${error instanceof Error && error.message.length > 0 ? ` Auto-install error: ${error.message}` : ''}`,
+    );
+  }
 }
 
 export async function resolveGlobCliWithAutoInstall(
@@ -232,7 +189,7 @@ export async function resolveGlobCliWithAutoInstall(
   }
 
   const current = await resolveGlobCliAsync(deps, signal);
-  if (isResolved(current)) return current;
+  if (current.source !== 'missing-rg') return current;
 
   // The install_ripgrep permission is asked once per execution by the tool.
   // If it was not granted (e.g. a preflight found a system rg that then
@@ -243,12 +200,9 @@ export async function resolveGlobCliWithAutoInstall(
     );
   }
 
-  if (state) return wait(state, signal);
-
-  state = create(deps);
-  return wait(state, signal);
+  return installs.wait(deps, signal);
 }
 
 export function resetGlobCliResolverForTests(): void {
-  state = null;
+  installs.reset();
 }

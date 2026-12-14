@@ -1,4 +1,5 @@
 import { statSync } from 'node:fs';
+import { createInstallFlight } from '@better-opencode/internal/rg/install-flight';
 import {
   defaultFindExecutable,
   defaultIsSupportedGrep,
@@ -87,15 +88,6 @@ export function invalidateGrepCliResolverCache(): void {
   cliMemo = new WeakMap();
   failedInstallRetryAfter = new WeakMap();
 }
-
-interface SharedAutoInstallState {
-  promise: Promise<ResolvedGrepCli>;
-  controller: AbortController;
-  waiters: number;
-  settled: boolean;
-}
-
-let autoInstallState: SharedAutoInstallState | null = null;
 
 function describeSystemBinary(label: string, path: string | null): string {
   return path
@@ -230,16 +222,10 @@ export function resolveGrepCli(
   return resolveSync(deps);
 }
 
-function waitForSharedAutoInstall(
-  state: SharedAutoInstallState,
-  deps: GrepResolverDependencies,
-  signal?: AbortSignal,
-): Promise<ResolvedGrepCli> {
-  state.waiters += 1;
-
-  return raceWithAbort(state.promise, signal).finally(() => {
-    state.waiters = Math.max(0, state.waiters - 1);
-    if (state.waiters > 0 || state.settled) return;
+const installs = createInstallFlight(
+  installWithFallback,
+  raceWithAbort,
+  (deps, signal) => {
     if (
       signal?.aborted &&
       (getAbortKind(signal) === 'timeout' ||
@@ -251,83 +237,59 @@ function waitForSharedAutoInstall(
         Date.now() + AUTO_INSTALL_RETRY_AFTER_MS,
       );
     }
-    if (autoInstallState === state) autoInstallState = null;
-    state.controller.abort();
-  });
-}
+  },
+);
 
-function createSharedAutoInstall(
+async function installWithFallback(
   deps: GrepResolverDependencies,
-): SharedAutoInstallState {
-  const installManagedRipgrep =
-    deps.installLatestStableRipgrep ?? installLatestStableRipgrep;
-  const controller = new AbortController();
-  const installController = new AbortController();
-  const abortInstall = () => installController.abort();
-  controller.signal.addEventListener('abort', abortInstall, { once: true });
+  signal: AbortSignal,
+): Promise<ResolvedGrepCli> {
+  const install = deps.installLatestStableRipgrep ?? installLatestStableRipgrep;
+  const timeout = new AbortController();
   let installTimer: ReturnType<typeof setTimeout> | undefined;
-  let timedOut = false;
-  const state: SharedAutoInstallState = {
-    controller,
-    waiters: 0,
-    settled: false,
-    promise: Promise.resolve(resolvedCli(RG_BINARY, 'missing-rg')),
-  };
-
-  state.promise = (async () => {
-    try {
-      const deadline = new Promise<never>((_, reject) => {
-        installTimer = setTimeout(() => {
-          timedOut = true;
-          installController.abort();
-          reject(
-            new Error(
-              `ripgrep auto-install timed out after ${AUTO_INSTALL_TIMEOUT_MS}ms`,
-            ),
-          );
-        }, AUTO_INSTALL_TIMEOUT_MS);
-      });
-      const installedPath = await raceWithAbort(
-        Promise.race([
-          installManagedRipgrep(installController.signal),
-          deadline,
-        ]),
-        controller.signal,
-      );
-      // A previously memoized GNU fallback must not shadow a new managed rg.
-      cliMemo.delete(deps);
-      failedInstallRetryAfter.delete(deps);
-      return rememberCli(deps, resolvedCli(installedPath, 'managed-rg'));
-    } catch (error) {
-      if (controller.signal.aborted || (!timedOut && isAbortLikeError(error))) {
-        throw createSearchAbortError();
-      }
-
-      const fallback = await resolveAsync(deps, controller.signal);
-      if (fallback.backend === 'grep') {
-        failedInstallRetryAfter.set(
-          deps,
-          Date.now() + AUTO_INSTALL_RETRY_AFTER_MS,
+  try {
+    const deadline = new Promise<never>((_, reject) => {
+      installTimer = setTimeout(() => {
+        timeout.abort();
+        reject(
+          new Error(
+            `ripgrep auto-install timed out after ${AUTO_INSTALL_TIMEOUT_MS}ms`,
+          ),
         );
-        return fallback;
-      }
-
-      throw new Error(buildUnavailableBackendMessage(deps, error));
-    } finally {
-      clearTimeout(installTimer);
-      controller.signal.removeEventListener('abort', abortInstall);
-      state.settled = true;
-
-      if (autoInstallState === state) {
-        autoInstallState = null;
-      }
+      }, AUTO_INSTALL_TIMEOUT_MS);
+    });
+    const installedPath = await raceWithAbort(
+      Promise.race([
+        install(AbortSignal.any([signal, timeout.signal])),
+        deadline,
+      ]),
+      signal,
+    );
+    // A previously memoized GNU fallback must not shadow a new managed rg.
+    cliMemo.delete(deps);
+    failedInstallRetryAfter.delete(deps);
+    return rememberCli(deps, resolvedCli(installedPath, 'managed-rg'));
+  } catch (error) {
+    if (
+      signal.aborted ||
+      (!timeout.signal.aborted && isAbortLikeError(error))
+    ) {
+      throw createSearchAbortError();
     }
-  })();
-  // A waiter may stop observing the shared promise as soon as its own signal
-  // aborts. Keep the shared rejection handled until every waiter is released.
-  void state.promise.catch(() => undefined);
 
-  return state;
+    const fallback = await resolveAsync(deps, signal);
+    if (fallback.backend === 'grep') {
+      failedInstallRetryAfter.set(
+        deps,
+        Date.now() + AUTO_INSTALL_RETRY_AFTER_MS,
+      );
+      return fallback;
+    }
+
+    throw new Error(buildUnavailableBackendMessage(deps, error));
+  } finally {
+    clearTimeout(installTimer);
+  }
 }
 
 export async function resolveGrepCliWithAutoInstall(
@@ -347,11 +309,10 @@ export async function resolveGrepCliWithAutoInstall(
     return current;
   }
 
-  autoInstallState ??= createSharedAutoInstall(deps);
-  return waitForSharedAutoInstall(autoInstallState, deps, signal);
+  return installs.wait(deps, signal);
 }
 
 export function resetGrepCliResolverForTests(): void {
-  autoInstallState = null;
+  installs.reset();
   invalidateGrepCliResolverCache();
 }

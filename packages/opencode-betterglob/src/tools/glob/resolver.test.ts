@@ -383,7 +383,6 @@ describe('tools/glob/resolver', () => {
     let installs = 0;
     const installLatestStableRipgrep = async () => {
       installs += 1;
-      await new Promise((resolve) => setTimeout(resolve, 20));
       return '/managed/rg';
     };
 
