@@ -100,6 +100,10 @@ the [repository README](https://github.com/dhaern/better-opencode-tools#readme).
 ## ⚠️ Known limitations
 
 - On Windows, only the launched process is stopped with `child.kill()`, as in 1.0.1.
+- On Windows, an absolute `path` written with an 8.3 alias or another spelling of
+  a junction may require `external_directory` permission even when it points
+  inside the project, because glob checks the requested path before resolving it.
+  Relative paths and the session's own spelling work as usual.
 - `sort_by: "mtime"` relies on ripgrep's modified-time sorting. On a very broad
   search, ripgrep may not stream useful partial paths before a timeout.
 - If no usable ripgrep is available, the plugin asks for `install_ripgrep`
