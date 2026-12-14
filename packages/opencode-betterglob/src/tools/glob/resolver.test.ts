@@ -10,7 +10,7 @@ import fs, {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { ensureSupervisorRuntime } from '../../utils/process-output';
 import {
   CleanupUnconfirmedError,
@@ -244,7 +244,9 @@ posix(
     const fixed = new Date('2020-01-02T03:04:05Z');
     executable(file, counter(count));
     utimesSync(file, fixed, fixed);
+    process.env.PATH = relative(process.cwd(), dir);
     const candidate = await preflight();
+    expect(candidate.path).toBe(file);
     const planted = join(isolate(), 'rg');
     executable(planted, 'echo ripgrep');
     process.env.PATH += `:${dir}`;

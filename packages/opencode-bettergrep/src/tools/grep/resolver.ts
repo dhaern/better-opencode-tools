@@ -43,6 +43,7 @@ const DEFAULT_DEPS: GrepResolverDependencies = {};
 interface MemoizedCli {
   cli: ResolvedGrepCli;
   pathEnv: string | undefined;
+  cwd: string;
   cacheDir: string;
   stamp: string;
   rgStamp?: string;
@@ -78,6 +79,7 @@ function rememberCli(
         rgStamp,
         createdAt: Date.now(),
         pathEnv: process.env.PATH,
+        cwd: process.cwd(),
         cacheDir: getRipgrepCacheDir(),
       });
   }
@@ -174,6 +176,7 @@ async function resolveAsync(
     // and the rejection is younger than the negative-cache TTL.
     if (
       memo.pathEnv === process.env.PATH &&
+      memo.cwd === process.cwd() &&
       memo.cacheDir === getRipgrepCacheDir() &&
       statStamp(memo.cli.path) === memo.stamp &&
       (memo.cli.backend === 'rg' ||

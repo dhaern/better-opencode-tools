@@ -72,7 +72,7 @@ echo 'spawn failed: ENOENT' >&2
 exit 2`,
       { mode: 0o755 },
     );
-    await withBin(dir, async () => {
+    await withBin(path.relative(process.cwd(), dir), async () => {
       const first = await run(root);
       expect(first.command?.[0]).toBe(binary);
       expect(first.error).toContain('ENOENT');

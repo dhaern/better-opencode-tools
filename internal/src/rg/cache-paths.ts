@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 export type SearchTool = 'glob' | 'grep';
 
@@ -33,7 +33,7 @@ export function cacheDir(tool: SearchTool): string {
         process.env.APPDATA ||
         join(homedir(), 'AppData', 'Local')
       : process.env.XDG_CACHE_HOME || join(homedir(), '.cache');
-  return join(base, `opencode-better${tool}`, tool, 'bin');
+  return resolve(base, `opencode-better${tool}`, tool, 'bin');
 }
 
 export function metadataPath(dir: string): string {

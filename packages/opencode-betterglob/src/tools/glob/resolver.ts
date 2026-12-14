@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { createInstallFlight } from '@better-opencode/internal/rg/install-flight';
 import which from 'which';
 import { AbortWaitError, raceSignal } from '../../utils/abort';
@@ -53,7 +54,8 @@ async function defaultFindExecutableAsync(
   name: string,
 ): Promise<string | null> {
   try {
-    return await which(name, { nothrow: true });
+    const file = await which(name, { nothrow: true });
+    return file ? resolve(file) : null;
   } catch (error) {
     if (isMissingExecutableError(error)) return null;
     throw error;
