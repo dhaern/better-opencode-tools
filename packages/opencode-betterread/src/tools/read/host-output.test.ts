@@ -1,195 +1,104 @@
-/// <reference types="bun-types" />
-import { afterEach, describe, expect, mock, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { expect, test } from 'bun:test';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import {
+  createExecutionContext,
+  createRepoContext,
+} from '@better-opencode/internal/test/host';
+import { createTempTracker } from '@better-opencode/internal/test/workspace';
+import type { PluginInput } from '@opencode-ai/plugin';
 import plugin from '../../index';
 import { executeRead } from './engine';
+import { hostOutputLimits } from './limits';
 
-const roots: string[] = [];
-const root = () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'br-host-output-'));
-  roots.push(dir);
-  return dir;
-};
-afterEach(() => {
-  for (const dir of roots.splice(0))
-    rmSync(dir, { recursive: true, force: true });
-});
-
-const DEFAULT_LINES = 2000;
-const DEFAULT_BYTES = 51_200;
-const hostWouldTruncate = (
-  output: string,
-  lines = DEFAULT_LINES,
-  bytes = DEFAULT_BYTES,
-) => output.split('\n').length > lines || Buffer.byteLength(output) > bytes;
-
-async function server(directory: string, config?: unknown) {
-  const hooks = await plugin.server({
-    directory,
-    worktree: directory,
-    client: {},
-  } as any);
-  if (config !== undefined) await hooks.config?.(config as any);
-  const ask = mock(async () => undefined);
-  return {
-    hooks,
-    read: async (filePath: string) =>
-      hooks.tool?.read.execute({ filePath }, {
-        directory,
-        worktree: directory,
-        ask,
-        abort: new AbortController().signal,
-      } as any) as Promise<{
-        output: string;
-        metadata: Record<string, unknown>;
-      }>,
+const { createDir } = createTempTracker();
+async function server(directory: string, tool_output?: object) {
+  const hooks = await plugin.server(
+    createRepoContext(directory) as PluginInput,
+  );
+  if (tool_output) await hooks.config?.({ tool_output } as any);
+  const ctx = createExecutionContext(directory);
+  return async (filePath: string) => {
+    const result = await hooks.tool?.read.execute({ filePath }, ctx);
+    if (!result || typeof result === 'string')
+      throw new Error('Expected structured read');
+    return result;
   };
 }
 
-describe('host-aware output budgets', () => {
-  test('defaults keep 900×60 text under host byte cap with pagination', async () => {
-    const directory = root();
-    const file = path.join(directory, 'rows.txt');
-    writeFileSync(
-      file,
-      Array.from({ length: 900 }, () => 'x'.repeat(60)).join('\n'),
-    );
-    const { read, hooks } = await server(directory);
-    const result = await read(file);
-    expect(hostWouldTruncate(result.output)).toBe(false);
-    expect(result.output).toContain('Use offset=');
-    expect(result.metadata.has_more).toBe(true);
-    expect(result.metadata.truncated_by_bytes).toBe(true);
-    const after = hooks['tool.execute.after'];
-    const delivered = { ...result, title: '' };
-    await after?.({ tool: 'read', args: { filePath: file } } as any, delivered);
-    expect(delivered.metadata.truncated).toBe(true);
-  });
-
-  test('defaults keep 2500×10 text and 3000 entries below host line cap', async () => {
-    const directory = root();
-    const file = path.join(directory, 'short.txt');
-    writeFileSync(
-      file,
-      Array.from({ length: 2500 }, () => 'x'.repeat(10)).join('\n'),
-    );
-    const listing = path.join(directory, 'listing');
-    mkdirSync(listing);
-    for (let i = 0; i < 3000; i++)
-      writeFileSync(
-        path.join(listing, `entry-${String(i).padStart(4, '0')}`),
-        '',
-      );
-    const { read } = await server(directory);
-    for (const target of [file, listing]) {
-      const result = await read(target);
-      expect(hostWouldTruncate(result.output)).toBe(false);
-      expect(result.output).toContain('Use offset=');
-      expect(result.metadata.has_more).toBe(true);
-      expect(result.metadata.truncated_by_bytes).toBe(true);
-    }
-  });
-
-  test('defaults paginate parsed notebooks before the host line limit', async () => {
-    const directory = root();
-    const file = path.join(directory, 'cells.ipynb');
-    writeFileSync(
-      file,
-      JSON.stringify({
-        cells: [
-          {
-            cell_type: 'code',
-            source: Array.from({ length: 2500 }, () => 'a\n'),
-          },
-        ],
-      }),
-    );
-    const result = await (await server(directory)).read(file);
-    expect(result.metadata.notebookMode).toBe('parsed');
-    expect(hostWouldTruncate(result.output)).toBe(false);
-    expect(result.output).toContain('Use offset=');
-  });
-
-  test('an ample tool_output config keeps the old direct-execute output intact', async () => {
-    const directory = root();
-    const file = path.join(directory, 'ample.txt');
-    writeFileSync(
-      file,
-      Array.from({ length: 900 }, () => 'x'.repeat(60)).join('\n'),
-    );
-    const legacy = await executeRead({ args: { filePath: file }, directory });
-    const { read } = await server(directory, {
-      tool_output: { max_lines: 4000, max_bytes: 1_000_000 },
+test('paginates text, directories and parsed cells inside the host line budget', async () => {
+  const dir = createDir();
+  const read = await server(dir);
+  const source = 'a\n'.repeat(2500);
+  writeFileSync(path.join(dir, 'short.txt'), source);
+  writeFileSync(
+    path.join(dir, 'cells.ipynb'),
+    JSON.stringify({ cells: [{ cell_type: 'code', source }] }),
+  );
+  const listing = path.join(dir, 'listing');
+  mkdirSync(listing);
+  for (let i = 0; i < 3000; i++)
+    writeFileSync(path.join(listing, `entry-${i}`), '');
+  for (const name of ['short.txt', listing, 'cells.ipynb']) {
+    const { output, metadata } = await read(name);
+    expect(output.split('\n').length).toBeLessThanOrEqual(2000);
+    expect(output).toContain('Use offset=');
+    expect(metadata).toMatchObject({
+      has_more: true,
+      truncated_by_bytes: true,
     });
-    const result = await read(file);
-    expect(result.output).toBe(legacy.output);
-    expect(result.metadata).toEqual(legacy.metadata);
-    const utf8 = path.join(directory, 'ample-utf8.txt');
-    writeFileSync(
-      utf8,
-      Array.from({ length: 1200 }, () => '€'.repeat(150)).join('\n'),
-    );
-    const legacyUtf8 = await executeRead({
-      args: { filePath: utf8 },
-      directory,
-    });
-    const configuredUtf8 = await read(utf8);
-    expect(configuredUtf8.output === legacyUtf8.output).toBe(true);
-    expect(configuredUtf8.metadata).toEqual(legacyUtf8.metadata);
-  });
+    if (name === 'cells.ipynb') expect(metadata?.notebookMode).toBe('parsed');
+  }
+});
 
-  test('missing and invalid config use defaults, without sharing budgets between instances', async () => {
-    const directory = root();
-    const file = path.join(directory, 'defaults.txt');
-    writeFileSync(
-      file,
-      Array.from({ length: 900 }, () => 'x'.repeat(60)).join('\n'),
-    );
-    const invalid = await server(directory, {
-      tool_output: { max_lines: -1, max_bytes: 'not-a-number' },
-    });
-    const ample = await server(directory, {
-      tool_output: { max_lines: 4000, max_bytes: 1_000_000 },
-    });
-    const absent = await server(directory);
-    const [a, b, c] = await Promise.all([
-      invalid.read(file),
-      ample.read(file),
-      absent.read(file),
-    ]);
-    expect(a.output).toBe(c.output);
-    expect(hostWouldTruncate(a.output)).toBe(false);
-    expect(b.output.length).toBeGreaterThan(a.output.length);
+test('keeps invalid config at defaults and isolates a larger instance budget', async () => {
+  const dir = createDir();
+  const filePath = path.join(dir, 'rows.txt');
+  writeFileSync(filePath, `${'x'.repeat(60)}\n`.repeat(900));
+  expect(
+    hostOutputLimits({ tool_output: { max_lines: 1.5, max_bytes: 2 ** 53 } }),
+  ).toEqual({ maxLines: 2000, maxBytes: 51200 });
+  const invalid = await server(dir, {
+    max_lines: -1,
+    max_bytes: 'not-a-number',
   });
+  const ample = await server(dir, { max_lines: 4000, max_bytes: 1_000_000 });
+  const absent = await server(dir);
+  const [short, full, defaults] = await Promise.all([
+    invalid(filePath),
+    ample(filePath),
+    absent(filePath),
+  ]);
+  expect(short).toEqual(defaults);
+  expect(Buffer.byteLength(short.output)).toBeLessThanOrEqual(51200);
+  expect(short.output).toContain('Use offset=');
+  expect(short.metadata).toMatchObject({
+    has_more: true,
+    truncated_by_bytes: true,
+  });
+  expect(full.output.length).toBeGreaterThan(short.output.length);
+  const direct = () => executeRead({ directory: dir, args: { filePath } });
+  expect(full).toEqual(await direct());
+  writeFileSync(filePath, `${'€'.repeat(150)}\n`.repeat(1200));
+  expect(await ample(filePath)).toEqual(await direct());
+});
 
-  test('includes framing, footer and cap note in exact host line/byte limits', async () => {
-    const directory = root();
-    const file = path.join(directory, 'edges.txt');
-    writeFileSync(
-      file,
-      Array.from({ length: 10 }, () => 'x'.repeat(300)).join('\n'),
-    );
-    const legacy = await executeRead({ args: { filePath: file }, directory });
-    const bytes = Buffer.byteLength(legacy.output);
-    const exact = (
-      await server(directory, {
-        tool_output: { max_lines: 100, max_bytes: bytes },
-      })
-    ).read(file);
-    expect((await exact).output).toBe(legacy.output);
-    const tight = await (
-      await server(directory, {
-        tool_output: { max_lines: 8, max_bytes: bytes - 1 },
-      })
-    ).read(file);
-    expect(hostWouldTruncate(tight.output, 8, bytes - 1)).toBe(false);
-    expect(tight.output).toContain('Use offset=');
-    expect(tight.metadata.truncated_by_bytes).toBe(true);
-    const skip = await server(directory, { tool_output: { max_bytes: 250 } });
-    expect((await skip.read(file)).output).toContain('Use offset=2');
-    writeFileSync(file, 'x'.repeat(300));
-    expect((await skip.read(file)).output).toContain('End of file.)');
-  });
+test('counts the frame, footer and note and advances past an oversized line', async () => {
+  const dir = createDir();
+  const filePath = path.join(dir, 'edges.txt');
+  writeFileSync(filePath, `${'x'.repeat(300)}\n`.repeat(10));
+  const legacy = await executeRead({ directory: dir, args: { filePath } });
+  const bytes = Buffer.byteLength(legacy.output);
+  const exact = await server(dir, { max_lines: 100, max_bytes: bytes });
+  expect(await exact(filePath)).toEqual(legacy);
+  const tight = await server(dir, { max_lines: 8, max_bytes: bytes - 1 });
+  const { output, metadata } = await tight(filePath);
+  expect(output.split('\n').length).toBeLessThanOrEqual(8);
+  expect(Buffer.byteLength(output)).toBeLessThan(bytes);
+  expect(output).toContain('Use offset=');
+  expect(metadata?.truncated_by_bytes).toBe(true);
+  const skip = await server(dir, { max_bytes: 250 });
+  expect((await skip(filePath)).output).toContain('Use offset=2');
+  writeFileSync(filePath, 'x'.repeat(300));
+  expect((await skip(filePath)).output).toContain('End of file.)');
 });

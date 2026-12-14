@@ -1,192 +1,121 @@
-/// <reference types="bun-types" />
-import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { expect, test } from 'bun:test';
+import { type Dirent, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { createTempTracker } from '@better-opencode/internal/test/workspace';
 import { readDirectory } from './directory-reader';
+import { buildDirectoryMetadata } from './formatter';
 
-const BOUNDED_SCAN_ENTRY_COUNT = 65_536;
-const tempDirs: string[] = [];
-const fileDirent = {
-  isDirectory: () => false,
-  isSymbolicLink: () => false,
-} as any;
-let boundedScanEntries: (typeof fileDirent)[] | undefined;
+const { createDir } = createTempTracker();
+const entry = (name: string) =>
+  ({ name, isDirectory: () => false, isSymbolicLink: () => false }) as Dirent;
 
-function getBoundedScanEntries() {
-  boundedScanEntries ??= Array.from(
-    { length: BOUNDED_SCAN_ENTRY_COUNT },
-    (_, index) => ({
-      name: `entry-${String(BOUNDED_SCAN_ENTRY_COUNT - index - 1).padStart(5, '0')}.txt`,
-      ...fileDirent,
+test('escapes paths and entry names after sorting by UTF-16 rather than locale', async () => {
+  const names = [
+    'éclair',
+    'zeta',
+    'alpha',
+    'Alpha',
+    '_meta',
+    '😀.txt',
+    '（１）.txt',
+    'a\\b\n<&>\r',
+  ];
+  const result = await readDirectory('/tmp/<dir>&', 1, 10, {
+    scanDirectoryEntries: async () => ({
+      entries: names.map(entry),
+      totalEntries: names.length,
+      totalEntriesKnown: true,
     }),
+  });
+  expect(result.entries).toEqual([
+    'Alpha',
+    '_meta',
+    'a\\b\n<&>\r',
+    'alpha',
+    'zeta',
+    'éclair',
+    '😀.txt',
+    '（１）.txt',
+  ]);
+  expect(result.formattedOutput).toContain('&lt;dir&gt;&amp;</path>');
+  const escaped = 'a\\\\b\\n&lt;&amp;&gt;\\r';
+  expect(result.formattedOutput).toContain(`\n${escaped}\n`);
+  expect(
+    buildDirectoryMetadata({ filePath: result.path }, result).preview,
+  ).toContain(escaped);
+});
+
+test('keeps window order and symlink slashes across stat batches', async () => {
+  const directory = createDir(),
+    outside = createDir();
+  for (let i = 0; i < 600; i++)
+    symlinkSync(
+      outside,
+      path.join(directory, `link-${String(i).padStart(3, '0')}`),
+      'dir',
+    );
+  writeFileSync(path.join(directory, 'link-300x'), 'file');
+  const { entries } = await readDirectory(directory, 1, 1000);
+  expect(entries).toHaveLength(601);
+  expect(entries[0]).toBe('link-000/');
+  expect(entries[301]).toBe('link-300x');
+  expect(entries.at(-1)).toBe('link-599/');
+  expect(entries.filter((name) => name.endsWith('/'))).toHaveLength(600);
+});
+
+test('paginates globally sorted entries with exact totals, including empty and out-of-range pages', async () => {
+  const dir = createDir();
+  expect((await readDirectory(dir, 1, 2)).formattedOutput).toContain(
+    '(End of directory - 0 entries)',
   );
-
-  return boundedScanEntries;
-}
-
-async function createTempDirectory(): Promise<string> {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'betterread-dir-'));
-  tempDirs.push(directory);
-  return directory;
-}
-
-afterEach(async () => {
-  await Promise.all(
-    tempDirs
-      .splice(0)
-      .map((directory) => rm(directory, { recursive: true, force: true })),
+  mkdirSync(path.join(dir, 'subdir'));
+  writeFileSync(path.join(dir, 'b.txt'), 'b');
+  writeFileSync(path.join(dir, 'a.txt'), 'a');
+  const first = await readDirectory(dir, 1, 2);
+  const second = await readDirectory(dir, 3, 2);
+  expect(first).toMatchObject({
+    entries: ['a.txt', 'b.txt'],
+    totalEntries: 3,
+    totalEntriesKnown: true,
+    hasMore: true,
+  });
+  expect(first.formattedOutput).toContain('Use offset=3');
+  expect(second).toMatchObject({
+    entries: ['subdir/'],
+    hasMore: false,
+    totalEntries: 3,
+  });
+  expect((await readDirectory(dir, 10, 2)).formattedOutput).toContain(
+    'Offset 10 is out of range for this directory (3 entries)',
   );
 });
 
-describe('readDirectory', () => {
-  test('orders names by UTF-16 code units instead of locale collation', async () => {
-    const names = [
-      'éclair',
-      'zeta',
-      'alpha',
-      'Alpha',
-      '_meta',
-      '😀.txt',
-      '（１）.txt',
-    ];
-    const result = await readDirectory('/tmp/byte-order', 1, 10, {
-      scanDirectoryEntries: async () => ({
-        entries: names.map((name) => ({
-          name,
-          ...fileDirent,
-        })),
-        totalEntries: names.length,
-        totalEntriesKnown: true,
-      }),
-    });
-
-    expect(result.entries).toEqual([
-      'Alpha',
-      '_meta',
-      'alpha',
-      'zeta',
-      'éclair',
-      '😀.txt',
-      '（１）.txt',
-    ]);
+test('marks bounded scans as incomplete and refuses inaccurate pagination', async () => {
+  const dir = '/tmp/huge';
+  const entries = Array.from({ length: 65536 }, (_, i) =>
+    entry(`entry-${String(65535 - i).padStart(5, '0')}`),
+  );
+  const scanDirectoryEntries = async () => ({
+    entries,
+    totalEntries: 65536,
+    totalEntriesKnown: false,
   });
-
-  test('keeps window order and symlink slashes across stat batches', async () => {
-    const directory = await createTempDirectory();
-    const outside = await createTempDirectory();
-    await Promise.all(
-      Array.from({ length: 600 }, (_, index) =>
-        symlink(
-          outside,
-          path.join(directory, `link-${String(index).padStart(3, '0')}`),
-        ),
-      ),
-    );
-    await writeFile(path.join(directory, 'link-300x'), 'file', 'utf8');
-
-    const result = await readDirectory(directory, 1, 1000);
-
-    expect(result.entries).toHaveLength(601);
-    expect(result.entries[0]).toBe('link-000/');
-    expect(result.entries[301]).toBe('link-300x');
-    expect(result.entries.at(-1)).toBe('link-599/');
-    expect(result.entries.filter((entry) => entry.endsWith('/'))).toHaveLength(
-      600,
-    );
+  const result = await readDirectory(dir, 1, 2, { scanDirectoryEntries });
+  expect(result.entries).toEqual(['entry-00000', 'entry-00001']);
+  expect(result.formattedOutput).toContain(
+    'Showing entries 1-2 of at least 65536',
+  );
+  expect(buildDirectoryMetadata({ filePath: dir }, result)).toMatchObject({
+    total_entries_known: false,
+    scanned_entries: 65536,
+    has_more: true,
+    truncated: true,
   });
-  test('keeps exact totals for small fully scanned directories', async () => {
-    const directory = await createTempDirectory();
-    await mkdir(path.join(directory, 'subdir'));
-    await writeFile(path.join(directory, 'b.txt'), 'b', 'utf8');
-    await writeFile(path.join(directory, 'a.txt'), 'a', 'utf8');
-
-    const result = await readDirectory(directory, 2, 2);
-
-    expect(result.entries).toEqual(['b.txt', 'subdir/']);
-    expect(result.totalEntries).toBe(3);
-    expect(result.totalEntriesKnown).toBe(true);
-    expect(result.hasMore).toBe(false);
-  });
-
-  test('paginates globally sorted directories without duplicates across pages', async () => {
-    const directory = await createTempDirectory();
-    for (let index = 299; index >= 0; index -= 1) {
-      await writeFile(
-        path.join(directory, `entry-${String(index).padStart(3, '0')}.txt`),
-        'x',
-        'utf8',
-      );
-    }
-
-    const firstPage = await readDirectory(directory, 1, 30);
-    const secondPage = await readDirectory(directory, 31, 30);
-    const expectedFirstPage = Array.from(
-      { length: 30 },
-      (_, index) => `entry-${String(index).padStart(3, '0')}.txt`,
-    );
-    const expectedSecondPage = Array.from(
-      { length: 30 },
-      (_, index) => `entry-${String(index + 30).padStart(3, '0')}.txt`,
-    );
-
-    expect(firstPage.entries).toEqual(expectedFirstPage);
-    expect(secondPage.entries).toEqual(expectedSecondPage);
-    expect(firstPage.entries[0]).toBe('entry-000.txt');
-    expect(firstPage.totalEntries).toBe(300);
-    expect(firstPage.totalEntriesKnown).toBe(true);
-    expect(secondPage.totalEntries).toBe(300);
-    expect(secondPage.totalEntriesKnown).toBe(true);
-    expect(new Set([...firstPage.entries, ...secondPage.entries]).size).toBe(
-      60,
-    );
-  });
-
-  test('returns an honest first window for bounded scans that exceed the exact cap', async () => {
-    const result = await readDirectory('/tmp/huge', 1, 5, {
-      scanDirectoryEntries: async () => ({
-        entries: getBoundedScanEntries(),
-        totalEntries: BOUNDED_SCAN_ENTRY_COUNT,
-        totalEntriesKnown: false,
-      }),
-    });
-
-    expect(result.entries).toEqual([
-      'entry-00000.txt',
-      'entry-00001.txt',
-      'entry-00002.txt',
-      'entry-00003.txt',
-      'entry-00004.txt',
-    ]);
-    expect(result.totalEntries).toBe(BOUNDED_SCAN_ENTRY_COUNT);
-    expect(result.totalEntriesKnown).toBe(false);
-    expect(result.hasMore).toBe(true);
-  });
-
-  test('fails explicitly for offset>1 when the directory scan is bounded', async () => {
-    await expect(
-      readDirectory('/tmp/huge', 2, 5, {
-        scanDirectoryEntries: async () => ({
-          entries: getBoundedScanEntries(),
-          totalEntries: BOUNDED_SCAN_ENTRY_COUNT,
-          totalEntriesKnown: false,
-        }),
-      }),
-    ).rejects.toThrow(
-      /Only offset=1 is supported when the scan is bounded; exact pagination beyond the first window is not supported\. Use a more specific path\./,
-    );
-  });
-
-  test('marks symlinks to directories with a trailing slash', async () => {
-    const directory = await createTempDirectory();
-    const outside = await createTempDirectory();
-    const linkedDir = path.join(directory, 'linked-dir');
-
-    await mkdir(path.join(outside, 'nested'));
-    await symlink(outside, linkedDir);
-
-    const result = await readDirectory(directory, 1, 10);
-
-    expect(result.entries).toEqual(['linked-dir/']);
-  });
+  await expect(
+    readDirectory(dir, 2, 2, { scanDirectoryEntries }),
+  ).rejects.toThrow(/Only offset=1 is supported/);
+  entries.length = 0;
+  expect(
+    (await readDirectory(dir, 1, 2, { scanDirectoryEntries })).formattedOutput,
+  ).toContain('No entries returned from a bounded directory scan');
 });

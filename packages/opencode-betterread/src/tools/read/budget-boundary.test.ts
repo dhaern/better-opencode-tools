@@ -8,6 +8,7 @@ import {
 } from './constants';
 import { buildDirectoryFooter, readDirectory } from './directory-reader';
 import { renderTextResult } from './formatter';
+import { createOutputBudget, normalizeReadArgs } from './limits';
 
 const text = (
   startLine: number,
@@ -54,6 +55,54 @@ function tunedWindow(startLine: number, firstTruncatedLine?: number) {
 }
 
 describe('exact text footer boundaries', () => {
+  test('clamps invalid limits but keeps signed and coerced offsets', () => {
+    expect(
+      normalizeReadArgs({ filePath: 'a', offset: -4, limit: Infinity }),
+    ).toEqual({ filePath: 'a', offset: -4, limit: 4096 });
+    expect(
+      normalizeReadArgs({ filePath: 'b', offset: '10.9', limit: '25' } as any),
+    ).toMatchObject({ offset: 10, limit: 25 });
+  });
+
+  test('counts separators, framing and caps at the exact character boundary', () => {
+    const budget = createOutputBudget();
+    expect(budget.tryAdd('a'.repeat(MAX_OUTPUT_CHARS - 1))).toBe(true);
+    expect(budget.tryAdd('b')).toBe(false);
+    expect(createOutputBudget().tryAdd('é'.repeat(MAX_OUTPUT_CHARS))).toBe(
+      true,
+    );
+    const page = {
+      ...text(1, ''),
+      hasMore: false,
+      totalLines: 1,
+      truncatedByBytes: false,
+    };
+    const blank = renderTextResult(page).output;
+    expect(blank).toContain('<content>\n1: \n</content>');
+    const exact = renderTextResult({
+      ...page,
+      lines: ['a'.repeat(MAX_OUTPUT_CHARS - blank.length)],
+    });
+    expect(exact.output).toHaveLength(MAX_OUTPUT_CHARS);
+    expect(exact.truncated).toBe(false);
+    const tuned = tunedWindow(8);
+    tuned.lines[1] = tuned.lines[1].slice(1);
+    const trimmed = renderTextResult(tuned);
+    expect(trimmed.endLine).toBe(9);
+    expect(trimmed.output).toHaveLength(MAX_OUTPUT_CHARS);
+  });
+
+  test('escapes only the path, retaining literal whitespace and markup across 9999→10000', () => {
+    const result = renderTextResult({
+      ...text(9998, 'alpha\n\n  <beta>&  \n'),
+      path: '<unsafe>&\nfile',
+    });
+    expect(result.output).toContain('<path>&lt;unsafe&gt;&amp;\\nfile</path>');
+    expect(result.output).toContain(
+      '<content>\n9998: alpha\n9999: \n10000:   <beta>&  \n10001: \n</content>',
+    );
+    expect(result.output).toContain('Use offset=10002');
+  });
   for (const startLine of [8, 98]) {
     test(`counts both end and next-offset digits when ${startLine + 1} crosses a decimal width`, () => {
       const result = renderTextResult(tunedWindow(startLine));
@@ -108,6 +157,19 @@ async function readEntries(names: string[]) {
 }
 
 describe('exact directory footer boundaries', () => {
+  test('budgets escaped names with the partial footer and cap note', async () => {
+    const name = '&< >\n'.repeat(15);
+    const result = await readEntries(Array(3000).fill(name));
+    expect(result.truncatedByBytes).toBe(true);
+    const length = result.formattedOutput.length;
+    expect(length).toBeLessThanOrEqual(MAX_OUTPUT_CHARS);
+    expect(MAX_OUTPUT_CHARS - length).toBeLessThan(
+      '&amp;&lt; &gt;\\n'.repeat(15).length + 1,
+    );
+    expect(result.formattedOutput).toEndWith(
+      `Use offset=${result.entries.length + 1} to continue.)\n${OUTPUT_CAPPED_NOTE}`,
+    );
+  });
   test('retains a whole page whose footer fits the character cap exactly', async () => {
     const footer = buildDirectoryFooter({
       offset: 1,

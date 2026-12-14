@@ -1,275 +1,132 @@
-/// <reference types="bun-types" />
-import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { expect, test } from 'bun:test';
+import { open, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { createTempTracker } from '@better-opencode/internal/test/workspace';
 import { MAX_OUTPUT_BYTES, MAX_PARSED_NOTEBOOK_BYTES } from './constants';
 import { renderTextResult } from './formatter';
 import { readNotebook, shouldParseNotebook } from './notebook-reader';
 
-const tempDirs: string[] = [];
-
-async function createNotebookFile(contents: unknown): Promise<string> {
-  const directory = await mkdtemp(
-    path.join(os.tmpdir(), 'betterread-notebook-'),
+const { createDir } = createTempTracker();
+async function read(contents: unknown, offset = 1, limit = 4096) {
+  const file = path.join(createDir(), 'sample.ipynb');
+  await writeFile(
+    file,
+    typeof contents === 'string' ? contents : JSON.stringify(contents),
   );
-  tempDirs.push(directory);
-  const filePath = path.join(directory, 'sample.ipynb');
-  await writeFile(filePath, JSON.stringify(contents), 'utf8');
-  return filePath;
-}
-
-async function createRawNotebookFile(contents: string): Promise<string> {
-  const directory = await mkdtemp(
-    path.join(os.tmpdir(), 'betterread-notebook-'),
-  );
-  tempDirs.push(directory);
-  const filePath = path.join(directory, 'sample.ipynb');
-  await writeFile(filePath, contents, 'utf8');
-  return filePath;
-}
-
-afterEach(async () => {
-  await Promise.all(
-    tempDirs
-      .splice(0)
-      .map((directory) => rm(directory, { recursive: true, force: true })),
-  );
-});
-
-async function readSampleNotebook(
-  filePath: string,
-  offset: number,
-  limit: number,
-) {
-  const handle = await open(filePath, 'r');
+  const handle = await open(file, 'r');
   try {
-    return await readNotebook(
+    const page = await readNotebook(
       offset,
       limit,
       handle,
       (await handle.stat()).size,
     );
+    return { ...page, path: file };
   } finally {
     await handle.close();
   }
 }
+const notebook = (source: string | string[]) => ({
+  cells: [{ cell_type: 'code', source }],
+});
 
-describe('readNotebook', () => {
-  test('uses the parse path only below the parsed-notebook byte gate', () => {
-    expect(shouldParseNotebook(MAX_PARSED_NOTEBOOK_BYTES)).toBe(true);
-    expect(shouldParseNotebook(MAX_PARSED_NOTEBOOK_BYTES + 1)).toBe(false);
+test('parses over a million lines just below the byte gate', async () => {
+  expect(shouldParseNotebook(MAX_PARSED_NOTEBOOK_BYTES)).toBe(true);
+  expect(shouldParseNotebook(MAX_PARSED_NOTEBOOK_BYTES + 1)).toBe(false);
+  const raw = `${JSON.stringify(notebook('\n'.repeat(1_048_553)))} `;
+  expect(Buffer.byteLength(raw)).toBe(MAX_PARSED_NOTEBOOK_BYTES - 1);
+  expect(await read(raw, 1, 2)).toMatchObject({
+    mode: 'parsed',
+    totalLines: 1_048_554,
+    lines: ['# Cell 1 (code)', ''],
   });
-
-  test('parses a near-cap notebook with 1,048,553 empty source lines', async () => {
-    const raw = `${JSON.stringify({ cells: [{ cell_type: 'code', source: '\n'.repeat(1_048_553) }] })} `;
-    expect(Buffer.byteLength(raw)).toBe(MAX_PARSED_NOTEBOOK_BYTES - 1);
-    const filePath = await createRawNotebookFile(raw);
-    const result = await readSampleNotebook(filePath, 1, 2);
-    expect(result.mode).toBe('parsed');
-    expect(result.totalLines).toBe(1_048_554);
-    expect(result.lines).toEqual(['# Cell 1 (code)', '']);
+  expect(await read({ cells: [] })).toMatchObject({
+    mode: 'parsed',
+    totalLines: 0,
+    endLine: 0,
+    hasMore: false,
+    lines: [],
   });
+});
 
-  test('does not invent a phantom line for empty notebooks', async () => {
-    const filePath = await createNotebookFile({ cells: [] });
-    const result = await readSampleNotebook(filePath, 1, 10);
-
-    expect(result.lines).toEqual([]);
-    expect(result.mode).toBe('parsed');
-    expect(result.totalLines).toBe(0);
-    expect(result.startLine).toBe(1);
-    expect(result.endLine).toBe(0);
-    expect(result.hasMore).toBe(false);
+test('preserves whitespace and counts negative offsets in the rendered cells', async () => {
+  const cells = [
+    ...notebook(['  alpha  \r', '\r', 'beta  \r']).cells,
+    { cell_type: 'markdown', source: 'gamma\n' },
+  ];
+  expect((await read({ cells })).lines).toEqual([
+    '# Cell 1 (code)',
+    '  alpha  ',
+    '',
+    'beta  ',
+    '',
+    '# Cell 2 (markdown)',
+    'gamma',
+  ]);
+  expect(await read({ cells }, -2, 1)).toMatchObject({
+    lines: ['# Cell 2 (markdown)'],
+    startLine: 6,
+    totalLines: 7,
+    hasMore: true,
   });
+});
 
-  test('preserves notebook whitespace and blank lines without trimming them away', async () => {
-    const filePath = await createNotebookFile({
-      cells: [
-        {
-          cell_type: 'code',
-          source: ['  alpha  \n', '\n', 'beta  '],
-        },
-        {
-          cell_type: 'markdown',
-          source: ['gamma'],
-        },
-      ],
-    });
-    const result = await readSampleNotebook(filePath, 1, 10);
-
-    expect(result.lines.join('\n')).toBe(
-      '# Cell 1 (code)\n  alpha  \n\nbeta  \n\n# Cell 2 (markdown)\ngamma',
-    );
-    expect(result.totalLines).toBe(7);
-    expect(result.truncatedByBytes).toBe(false);
-    expect(await readSampleNotebook(filePath, -2, 1)).toMatchObject({
-      lines: ['# Cell 2 (markdown)'],
-      startLine: 6,
-      totalLines: 7,
-      hasMore: true,
-    });
+test('budgets multibyte notebook lines and reports truncation only on visible lines', async () => {
+  const page = await read(notebook(`${'€'.repeat(4096)}\n`.repeat(60)));
+  expect(page).toMatchObject({
+    truncatedByBytes: true,
+    hasMore: true,
+    totalLines: 61,
   });
-
-  test('caps parsed notebook output to the shared byte and character budget', async () => {
-    const line = `${'€'.repeat(4096)}\n`;
-    const filePath = await createNotebookFile({
-      cells: [
-        {
-          cell_type: 'code',
-          source: Array.from({ length: 60 }, () => line),
-        },
-      ],
-    });
-    const result = await readSampleNotebook(filePath, 1, 100);
-
-    expect(result.truncatedByBytes).toBe(true);
-    expect(result.hasMore).toBe(true);
-    expect(result.totalLines).toBe(61);
-    expect(
-      Buffer.byteLength(result.lines.join('\n'), 'utf8'),
-    ).toBeLessThanOrEqual(MAX_OUTPUT_BYTES);
+  expect(Buffer.byteLength(page.lines.join('\n'))).toBeLessThanOrEqual(
+    MAX_OUTPUT_BYTES,
+  );
+  const long = await read(notebook('x'.repeat(5000)));
+  expect(long.firstTruncatedLine).toBe(2);
+  expect(long.lines[1]).toEndWith('…');
+  expect(renderTextResult(long)).toMatchObject({
+    endLine: 2,
+    truncatedByLineLength: true,
   });
+  const source = Array.from(
+    { length: 2070 },
+    (_, i) => `${'x'.repeat(i < 200 ? 119 : 118)}\n`,
+  );
+  source.push('z'.repeat(5000));
+  const clipped = await read(notebook(source));
+  expect(clipped.firstTruncatedLine).toBe(2072);
+  const visible = renderTextResult(clipped);
+  expect(visible.endLine).toBeLessThan(2072);
+  expect(visible.truncatedByLineLength).toBe(false);
+  expect(visible.output).not.toContain('One or more lines were truncated');
+});
 
-  test('marks parsed notebook cells as truncated when a rendered line exceeds MAX_LINE_LENGTH', async () => {
-    const filePath = await createNotebookFile({
-      cells: [
-        {
-          cell_type: 'code',
-          source: [`${'x'.repeat(5000)}\n`],
-        },
-      ],
-    });
-    const result = await readSampleNotebook(filePath, 1, 10);
-
-    expect(result.mode).toBe('parsed');
-    expect(result.lines[1]).toContain('…');
-    expect(result.truncatedByLineLength).toBe(true);
-    expect(result.truncatedByBytes).toBe(false);
-    expect(result.hasMore).toBe(false);
-  });
-
-  test('marks a long notebook line truncated when it is the last emitted line', async () => {
-    const filePath = await createNotebookFile({
-      cells: [{ cell_type: 'code', source: ['x'.repeat(5000)] }],
-    });
-    const result = await readSampleNotebook(filePath, 1, 2);
-    const rendered = renderTextResult({ ...result, path: filePath });
-    expect(result.firstTruncatedLine).toBe(2);
-    expect(rendered.endLine).toBe(2);
-    expect(rendered.truncatedByLineLength).toBe(true);
-  });
-
-  test('does not mark an omitted long notebook line as emitted or truncated', async () => {
-    const source = [
-      ...Array.from(
-        { length: 2070 },
-        (_, index) => `${'x'.repeat(index < 200 ? 119 : 118)}\n`,
-      ),
-      'z'.repeat(5000),
-    ];
-    const filePath = await createNotebookFile({
-      cells: [{ cell_type: 'code', source }],
-    });
-    const result = await readSampleNotebook(filePath, 1, 4096);
-    const rendered = renderTextResult({ ...result, path: filePath });
-    expect(result.firstTruncatedLine).toBe(2072);
-    expect(rendered.endLine).toBeLessThan(result.firstTruncatedLine as number);
-    expect(rendered.truncatedByLineLength).toBe(false);
-    expect(rendered.output).not.toContain('One or more lines were truncated');
-  });
-
-  test('falls back to streaming text for large notebooks before parsing', async () => {
-    const contents = `${'{not valid json}\n'}${'x'.repeat(MAX_PARSED_NOTEBOOK_BYTES + 1)}`;
-    const filePath = await createRawNotebookFile(contents);
-    const result = await readSampleNotebook(filePath, 1, 1);
-
-    expect(result.kind).toBe('notebook');
-    expect(result.mode).toBe('raw-fallback');
-    expect(result.lines[0]).toContain('{not valid json}');
-    expect(result.totalLines).toBeUndefined();
-    expect(result.hasMore).toBe(true);
-    expect(await readSampleNotebook(filePath, -1, 1)).toMatchObject({
-      startLine: 2,
-      totalLines: 2,
+test('restarts malformed notebooks at byte zero on the verified descriptor', async () => {
+  for (const raw of [
+    '{not valid json',
+    '{"hello":"not a notebook"}',
+    '{"cells":[42,null]}',
+    '{"cells":[{"cell_type":"code\\nextra"}]}',
+  ]) {
+    expect(await read(raw)).toMatchObject({
       mode: 'raw-fallback',
-      truncatedByLineLength: true,
+      lines: [raw],
     });
+  }
+});
+
+test('streams oversized notebooks and resolves negative offsets on physical lines', async () => {
+  const raw = `{not valid json}\n${'x'.repeat(MAX_PARSED_NOTEBOOK_BYTES + 1)}`;
+  expect(await read(raw, 1, 1)).toMatchObject({
+    mode: 'raw-fallback',
+    lines: ['{not valid json}'],
+    totalLines: undefined,
+    hasMore: true,
   });
-
-  test('falls back to raw text when a small notebook cannot be parsed as JSON', async () => {
-    const filePath = await createRawNotebookFile('{not valid json');
-    const result = await readSampleNotebook(filePath, 1, 10);
-
-    expect(result.kind).toBe('notebook');
-    expect(result.mode).toBe('raw-fallback');
-    expect(result.lines[0]).toContain('{not valid json');
-  });
-
-  test('falls back to raw text for valid JSON that is not a notebook', async () => {
-    const filePath = await createRawNotebookFile('{"hello":"not a notebook"}');
-    const result = await readSampleNotebook(filePath, 1, 10);
-
-    expect(result.kind).toBe('notebook');
-    expect(result.mode).toBe('raw-fallback');
-    expect(result.lines[0]).toContain('"hello"');
-  });
-
-  test('restarts raw fallback from byte zero after a shared parse attempt', async () => {
-    const filePath = await createRawNotebookFile('{"hello":"not a notebook"}');
-    const handle = await open(filePath, 'r');
-
-    try {
-      const result = await readNotebook(
-        1,
-        10,
-        handle,
-        (await handle.stat()).size,
-      );
-
-      expect(result.mode).toBe('raw-fallback');
-      expect(result.lines[0]).toContain('"hello"');
-    } finally {
-      await handle.close();
-    }
-  });
-
-  test('falls back to raw text when cells contain non-object values', async () => {
-    const filePath = await createNotebookFile({ cells: [42, null, 'oops'] });
-    const result = await readSampleNotebook(filePath, 1, 10);
-
-    expect(result.mode).toBe('raw-fallback');
-    expect(result.lines[0]).toContain('42');
-  });
-
-  test('falls back to raw text when a cell type spans multiple lines', async () => {
-    const filePath = await createNotebookFile({
-      cells: [
-        {
-          cell_type: 'code\nextra',
-          source: ['print(1)'],
-        },
-      ],
-    });
-    const result = await readSampleNotebook(filePath, 1, 10);
-
-    expect(result.kind).toBe('notebook');
-    expect(result.mode).toBe('raw-fallback');
-    expect(result.lines[0]).toContain('code');
-  });
-
-  test('supports CR-only line endings inside notebook cell sources', async () => {
-    const filePath = await createNotebookFile({
-      cells: [
-        {
-          cell_type: 'code',
-          source: ['alpha\rbeta\r'],
-        },
-      ],
-    });
-    const result = await readSampleNotebook(filePath, 1, 10);
-
-    expect(result.lines).toEqual(['# Cell 1 (code)', 'alpha', 'beta']);
-    expect(result.totalLines).toBe(3);
+  expect(await read(raw, -1, 1)).toMatchObject({
+    mode: 'raw-fallback',
+    startLine: 2,
+    totalLines: 2,
+    truncatedByLineLength: true,
   });
 });
