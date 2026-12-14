@@ -29,24 +29,18 @@ async function validateSkill(schema: Info['input'], value: unknown) {
   }
   if (typeof schema !== 'function') return;
 
-  // Only the native reader's plain Struct can use make instead of decoding.
+  // For plain primitive fields, make validates without skipping any decoding.
   const { ast } = schema;
   if (
-    'fields' in schema &&
-    ast._tag === 'Objects' &&
+    ast?._tag === 'Objects' &&
     !ast.encoding &&
     !ast.indexSignatures.length &&
-    ast.propertySignatures.length === 3 &&
-    ast.propertySignatures.every(({ name, type }) => {
-      if (type.encoding || type.context?.constructorDefault) return false;
-      if (name === 'path')
-        return type._tag === 'String' && !type.context?.isOptional;
-      return (
-        (name === 'offset' || name === 'limit') &&
-        type._tag === 'Number' &&
-        type.context?.isOptional
-      );
-    })
+    ast.propertySignatures.every(
+      ({ type }) =>
+        !type.encoding &&
+        !type.context?.constructorDefault &&
+        ['String', 'Number', 'Boolean'].includes(type._tag),
+    )
   ) {
     // The embedded host's Effect runtime owns its optional-field sentinel.
     try {
