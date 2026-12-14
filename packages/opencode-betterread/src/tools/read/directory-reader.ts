@@ -96,6 +96,12 @@ export function buildDirectoryFooter(input: DirectoryFooterInput): string {
   ) {
     return `(Offset ${input.offset} is out of range for this directory (${input.totalEntries} entries))`;
   }
+  if (known && input.truncatedByBytes && !input.entriesCount) {
+    const next = input.hasMore
+      ? `Use offset=${input.offset + 1} to continue.`
+      : 'End of directory.';
+    return `(Entry ${input.offset} exceeds budget. ${next})\n${OUTPUT_CAPPED_NOTE}`;
+  }
   if (known && !input.hasMore) {
     return `(End of directory - ${input.totalEntries} entries)`;
   }
@@ -154,10 +160,12 @@ export async function readDirectory(
   }
   signal?.throwIfAborted();
   const normalizedPath = path.normalize(options.displayPath ?? resolvedPath);
-  const hasMore = (count: number, truncated: boolean): boolean =>
-    truncated ||
-    !scan.totalEntriesKnown ||
-    startIndex + count < scan.entries.length;
+  const hasMore = (count: number, truncated: boolean): boolean => {
+    const consumed = truncated && count === 0 ? 1 : count;
+    return (
+      !scan.totalEntriesKnown || startIndex + consumed < scan.entries.length
+    );
+  };
 
   const page = renderPage(
     normalizedPath,

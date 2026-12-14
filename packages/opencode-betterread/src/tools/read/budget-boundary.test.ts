@@ -186,9 +186,19 @@ describe('exact directory footer boundaries', () => {
   });
 
   test('caps a multibyte directory entry on bytes before characters', async () => {
-    const result = await readEntries(['€'.repeat(200_000)]);
+    const name = '€'.repeat(200_000);
+    const result = await readEntries([name]);
     expect(result.entries).toHaveLength(0);
     expect(result.truncatedByBytes).toBe(true);
+    expect(result.hasMore).toBe(false);
+    expect(result.formattedOutput).toContain(
+      'Entry 1 exceeds budget. End of directory.',
+    );
+    const partial = await readEntries([name, '🦊']);
+    expect(partial.hasMore).toBe(true);
+    expect(partial.formattedOutput).toContain(
+      'Entry 1 exceeds budget. Use offset=2',
+    );
     expect(Buffer.byteLength(result.formattedOutput)).toBeLessThanOrEqual(
       MAX_OUTPUT_BYTES,
     );
