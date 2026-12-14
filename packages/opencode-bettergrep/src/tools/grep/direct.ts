@@ -7,7 +7,7 @@ import {
   hasVisibleResults,
 } from './result-utils';
 import { collectFileEntries, finishResults } from './results';
-import { planRgInvocation } from './rg-args';
+import { planRgSearch } from './rg-args';
 import {
   classifySpawnError,
   isTimedOutAbort,
@@ -15,18 +15,103 @@ import {
   isTransientStderr,
   killProcess,
   RetryableRipgrepError,
+  remainingTimeout,
   runSearchProcess,
   spawnRipgrep,
   toErrorMessage,
 } from './runtime';
-import type { GrepSearchResult, NormalizedGrepInput } from './types';
+import type {
+  GrepSearchResult,
+  NormalizedGrepInput,
+  RgInvocation,
+} from './types';
 
 export async function executeDirectMode(
   input: NormalizedGrepInput,
   signal: AbortSignal,
   cli: ResolvedGrepCli,
-  invocation = planRgInvocation(input, cli.path),
-  spawn = spawnRipgrep,
+  {
+    plan = planRgSearch(input, cli.path),
+    spawn = spawnRipgrep,
+    deadline = Date.now() + input.timeoutMs,
+  }: {
+    plan?: ReturnType<typeof planRgSearch>;
+    spawn?: typeof spawnRipgrep;
+    deadline?: number;
+  } = {},
+): Promise<GrepSearchResult> {
+  if (plan.invocation)
+    return runRoot(input, signal, cli, plan.invocation, spawn);
+
+  const result: GrepSearchResult = {
+    ...createEmptyResult(input),
+    backend: cli.backend,
+    invocations: plan.invocations,
+  };
+  const seen = new Set<string>();
+  const failures = new Set<string>();
+  for (const invocation of plan.roots()) {
+    if (signal.aborted || Date.now() >= deadline) {
+      result.cancelled = signal.aborted && !isTimedOutAbort(signal);
+      result.timedOut = !result.cancelled;
+      result.truncated = true;
+      break;
+    }
+    if (!result.command) Object.assign(result, invocation);
+    plan.invocations.push(invocation);
+    const used =
+      input.outputMode === 'content' ? result.totalMatches : result.totalFiles;
+    const part = await runRoot(
+      {
+        ...input,
+        timeoutMs: remainingTimeout(deadline),
+        maxResults: input.maxResults - used,
+      },
+      signal,
+      cli,
+      invocation,
+      spawn,
+      seen,
+    );
+    for (const file of part.files) {
+      seen.add(file.pathKey ?? file.absolutePath);
+      result.files.push(file);
+    }
+    result.totalFiles = result.files.length;
+    result.totalMatches += part.totalMatches;
+    result.warnings.push(...part.warnings);
+    if (part.error) failures.add(part.error);
+    if (part.stderr && part.stderr !== part.error) result.stderr = part.stderr;
+    result.truncated ||= part.truncated;
+    if (part.limitReached || part.cancelled || part.timedOut) {
+      result.limitReached = part.limitReached;
+      result.cancelled = part.cancelled;
+      result.timedOut = part.timedOut;
+      result.exitCode = part.exitCode;
+      break;
+    }
+    // A root without matches must not turn an earlier hit into exit 1.
+    if (result.exitCode <= 1 && (part.exitCode !== 1 || !result.totalFiles))
+      result.exitCode = part.exitCode;
+  }
+  if (failures.size) {
+    const detail = [...failures].join('\n');
+    if (!hasVisibleResults(result)) result.error = detail;
+    else {
+      result.truncated = true;
+      result.warnings.push(`Partial ripgrep failure: ${detail}`);
+    }
+  }
+  return result;
+}
+
+async function runRoot(
+  input: NormalizedGrepInput,
+  signal: AbortSignal,
+  cli: ResolvedGrepCli,
+  invocation: RgInvocation,
+  spawn: typeof spawnRipgrep,
+  seen?: ReadonlySet<string>,
 ): Promise<GrepSearchResult> {
   const base: GrepSearchResult = {
     ...createEmptyResult(input, invocation.command),
@@ -39,7 +124,9 @@ export async function executeDirectMode(
   }
 
   const aggregator =
-    input.outputMode === 'content' ? new GrepAggregator(input) : undefined;
+    input.outputMode === 'content'
+      ? new GrepAggregator(input, seen)
+      : undefined;
   const execution = await runSearchProcess(
     { ...invocation, timeoutMs: input.timeoutMs },
     signal,
@@ -57,7 +144,7 @@ export async function executeDirectMode(
       // rg already sorts before emitting NUL-delimited records.
       return collectFileEntries(
         proc,
-        { ...input, sortBy: 'none' },
+        { ...input, sortBy: 'none', seen },
         stdout,
         input.outputMode === 'count' ? 'count' : 'files',
       );

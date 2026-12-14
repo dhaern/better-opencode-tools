@@ -2,11 +2,16 @@ import { expect, test } from 'bun:test';
 import { symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { normalizeGrepInput } from './normalize';
-import { buildRgArgs } from './rg-args';
+import { planRgSearch } from './rg-args';
 import { createRepoContext, createTempTracker } from './test-helpers';
-import type { GrepToolInput } from './types';
+import type { GrepToolInput, NormalizedGrepInput } from './types';
 
 const temps = createTempTracker();
+function buildRgArgs(input: NormalizedGrepInput) {
+  const { invocation } = planRgSearch(input);
+  if (!invocation) throw new Error('Expected one rg command');
+  return invocation.command;
+}
 const normalize = (args: Partial<GrepToolInput>, root = temps.createRepo()) =>
   normalizeGrepInput(
     { pattern: 'createTool', ...args },

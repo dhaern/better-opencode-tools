@@ -92,9 +92,29 @@ test('sends JSON-only progress metadata', async () => {
 
 test('maps grep permission requests to v2', async () => {
   const dir = temp();
-  writeFileSync(path.join(dir, 'sample.txt'), 'needle\n');
+  const roots = ['a', 'b'].map((name) => path.join(dir, name));
+  for (const root of roots) {
+    mkdirSync(root);
+    writeFileSync(path.join(root, 'sample.txt'), 'needle\n');
+  }
+  const explicit = path.join(roots[0], 'sample.txt');
   const { tool, asks, toolCtx } = await registered(dir);
-  await tool.execute({ pattern: 'needle' }, toolCtx);
+  const { metadata, content } = await tool.execute(
+    {
+      pattern: 'needle',
+      paths: [...roots, explicit],
+      exclude_globs: ['/sample.txt'],
+      output_mode: 'files_with_matches',
+    },
+    toolCtx,
+  );
+  expect(asks).toHaveLength(1);
+  expect(content).toContain(`\n${path.relative(dir, explicit)}`);
+  expect(metadata).toMatchObject({
+    files: 1,
+    cwd: roots[0],
+    invocations: [{ cwd: roots[0] }, { cwd: roots[1] }, { cwd: dir }],
+  });
   expect(asks[0].metadata).toStrictEqual(
     JSON.parse(JSON.stringify(asks[0].metadata)),
   );

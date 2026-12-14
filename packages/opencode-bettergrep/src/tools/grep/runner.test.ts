@@ -160,15 +160,56 @@ test('paths are reusable from a nested session without changing file identity', 
   const sibling = path.join(root, 'outside.ts');
   writeFileSync(sibling, 'createTool\n');
   const input = normalizeGrepInput(
-    { pattern: 'createTool', paths: ['.', sibling], sort_by: 'path' },
+    {
+      pattern: 'createTool',
+      paths: ['.', sibling],
+      include: '**/*',
+      sort_by: 'path',
+    },
     createRepoContext(dir, root),
   );
   const result = await runRipgrep(input, new AbortController().signal);
+  expect(result.command?.slice(-2)).toEqual([dir, sibling]);
+  expect(result.invocations).toBeUndefined();
   expect(new Set(result.files.map((f) => f.file))).toEqual(
     new Set([sibling, 'example.ts']),
   );
   for (const file of result.files)
     expect(path.resolve(dir, file.file)).toBe(file.absolutePath);
+
+  const other = path.join(temps.createRepo(), 'src');
+  const paths = [dir, path.join(dir, 'example.ts'), other, sibling];
+  const limited = await run(dir, {
+    paths,
+    globs: ['/example.ts'],
+    max_results: 3,
+    after_context: 1,
+    sort_by: 'path',
+  });
+  expect(limited.invocations?.map((call) => call.command.at(-1))).toEqual(
+    paths.slice(0, 3),
+  );
+  expect(limited.files.map((f) => f.file)).toEqual([
+    'example.ts',
+    path.join(other, 'example.ts'),
+  ]);
+  expect(limited).toMatchObject({ totalMatches: 3, limitReached: true });
+  expect(limited.files[1].matches[0].after).toMatchObject([{ lineNumber: 2 }]);
+  const counts = await run(root, {
+    paths,
+    include: '/example.ts',
+    output_mode: 'count',
+    max_results: 2,
+  });
+  expect(counts).toMatchObject({
+    totalFiles: 2,
+    totalMatches: 4,
+    limitReached: true,
+  });
+  expect(counts.files.map((f) => f.file)).toEqual([
+    path.join('src', 'example.ts'),
+    path.join(other, 'example.ts'),
+  ]);
 });
 
 test('.git is pruned after user globs unless it is explicitly targeted', async () => {
@@ -254,17 +295,25 @@ posix(
     expect(single.warnings.join(' ')).toContain(
       'mtime ordering disabled: 1 non-UTF8 path is not safely orderable; returned direct search results instead.',
     );
-    writeFileSync(path.join(root, 'good.txt'), 'needle\n');
+    const other = temps.createDir();
+    writeFileSync(path.join(other, 'good.txt'), 'needle\n');
     const count = await run(root, {
       pattern: 'needle',
       sort_by: 'mtime',
       output_mode: 'count',
+      paths: [root, other],
+      include: '/*',
     });
     expect(count).toMatchObject({
       strategy: 'mtime-fallback',
       totalFiles: 2,
       totalMatches: 3,
     });
+    expect(count.discoveryInvocations?.map((call) => call.cwd)).toEqual([
+      root,
+      other,
+    ]);
+    expect(count.invocations?.map((call) => call.cwd)).toEqual([root, other]);
   },
 );
 

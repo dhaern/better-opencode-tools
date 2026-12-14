@@ -1,6 +1,6 @@
 import { matchesEveryPath } from '@better-opencode/internal/rg/glob';
 import { RG_BINARY } from './constants';
-import type { NormalizedGrepInput } from './types';
+import type { NormalizedGrepInput, RgInvocation } from './types';
 
 export function appendContextArgs(
   args: string[],
@@ -44,8 +44,11 @@ function appendFileTypeArgs(
   }
 }
 
-export function buildRgArgs(input: NormalizedGrepInput): string[] {
-  const args = ['--no-config', '--no-mmap', '--color', 'never'];
+export function planRgSearch(
+  input: NormalizedGrepInput,
+  binaryPath = RG_BINARY,
+) {
+  const args = [binaryPath, '--no-config', '--no-mmap', '--color', 'never'];
 
   if (input.outputMode === 'files_with_matches') {
     args.push('--null', '--files-with-matches', '--with-filename');
@@ -111,14 +114,18 @@ export function buildRgArgs(input: NormalizedGrepInput): string[] {
 
   // A positive --glob is an rg override: it beats ignore and hidden rules
   // for every path it matches, so a glob matching every path is omitted.
+  let pathFilter = false;
+  function addGlob(glob: string) {
+    pathFilter ||= glob.includes('/');
+    args.push('--glob', glob);
+  }
   const globs = input.include ? [input.include, ...input.globs] : input.globs;
   for (const glob of globs) {
-    if (!matchesEveryPath(glob)) args.push('--glob', glob);
+    if (!matchesEveryPath(glob)) addGlob(glob);
   }
 
   for (const glob of input.excludeGlobs) {
-    const normalizedGlob = glob.startsWith('!') ? glob : `!${glob}`;
-    args.push('--glob', normalizedGlob);
+    addGlob(glob.startsWith('!') ? glob : `!${glob}`);
   }
 
   // Last matching glob wins, so .git directories are pruned even if a user
@@ -134,25 +141,31 @@ export function buildRgArgs(input: NormalizedGrepInput): string[] {
     args.push('--follow');
   }
 
-  args.push(
-    '--regexp',
-    input.pattern,
-    ...(input.searchTargets ?? [input.searchPath]),
-  );
-  return args;
-}
-
-export function planRgInvocation(
-  input: NormalizedGrepInput,
-  binaryPath = RG_BINARY,
-) {
-  // rg anchors path globs to its cwd. Result paths stay relative to the session.
-  const directory =
-    !input.sequentialReplay &&
-    input.searchTargetKinds.length === 1 &&
-    input.searchTargetKinds[0] === 'directory';
+  args.push('--regexp', input.pattern);
+  const targets = input.searchTargets ?? [input.searchPath];
+  // rg anchors path globs to cwd, but never filters explicitly named files.
+  const directories =
+    !input.sequentialReplay && input.searchTargetKinds.includes('directory');
+  if (directories && targets.length > 1 && pathFilter) {
+    return {
+      invocations: [] as RgInvocation[],
+      *roots() {
+        for (const [index, target] of targets.entries()) {
+          yield {
+            command: [...args, target],
+            cwd:
+              input.searchTargetKinds[index] === 'directory'
+                ? target
+                : input.cwd,
+          };
+        }
+      },
+    };
+  }
   return {
-    command: [binaryPath, ...buildRgArgs(input)],
-    cwd: directory ? input.searchPath : input.cwd,
+    invocation: {
+      command: args.concat(targets),
+      cwd: directories && targets.length === 1 ? targets[0] : input.cwd,
+    },
   };
 }

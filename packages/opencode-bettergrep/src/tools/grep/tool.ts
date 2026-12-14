@@ -125,8 +125,12 @@ function buildResultMetadata(
     error: result.error,
     cwd: result.cwd,
     command: result.command,
+    ...(result.invocations && { invocations: result.invocations }),
     strategy,
     discovery_command: result.discoveryCommand,
+    ...(result.discoveryInvocations && {
+      discovery_invocations: result.discoveryInvocations,
+    }),
     replay_batch_count: result.replayBatchCount,
     replay_target_count: result.replayTargetCount,
     discovered_files: result.discoveredFiles,

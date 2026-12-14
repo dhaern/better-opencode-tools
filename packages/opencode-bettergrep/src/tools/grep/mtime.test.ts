@@ -100,8 +100,25 @@ test('discovery and replay use timestamps rather than name order before limiting
     truncated: true,
   });
   expect(result.replayBatchCount).toBeUndefined();
-  const replay = await search(root);
+  const other = seed(1);
+  const newest = path.join(other, 'f000.txt');
+  utimesSync(newest, 2_000_000_000, 2_000_000_000);
+  const replay = await search(root, {
+    paths: [root, path.join(root, 'f001.txt'), other],
+    include: '/f*.txt',
+  });
+  expect(replay).toMatchObject({
+    discoveredFiles: 5,
+    sortedFiles: 5,
+    replayBatchCount: 1,
+  });
+  expect(replay.discoveryInvocations?.map((call) => call.cwd)).toEqual([
+    root,
+    root,
+    other,
+  ]);
   expect(replay.files.map((file) => file.file)).toEqual([
+    newest,
     'f003.txt',
     'f001.txt',
     'f000.txt',

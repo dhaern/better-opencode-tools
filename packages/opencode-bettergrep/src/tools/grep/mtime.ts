@@ -4,7 +4,7 @@ import { executeDirectMode } from './direct';
 import type { ResolvedGrepCli } from './resolver';
 import { createEmptyResult, hasVisibleResults } from './result-utils';
 import { comparePathBytes, finishResults } from './results';
-import { planRgInvocation } from './rg-args';
+import { planRgSearch } from './rg-args';
 import { isTimedOutAbort, remainingTimeout, toErrorMessage } from './runtime';
 import type {
   GrepFileMatch,
@@ -21,7 +21,7 @@ export function planDiscovery(input: NormalizedGrepInput, binary: string) {
     maxResults: MAX_MTIME_DISCOVERY_FILES,
     maxCountPerFile: undefined,
   };
-  return { discovery, invocation: planRgInvocation(discovery, binary) };
+  return { discovery, ...planRgSearch(discovery, binary) };
 }
 
 export async function executeMtimeMode(
@@ -35,7 +35,7 @@ export async function executeMtimeMode(
     { ...plan.discovery, timeoutMs: input.timeoutMs },
     signal,
     cli,
-    plan.invocation,
+    { plan, deadline },
   );
   if (discovery.limitReached) {
     discovery.warnings.push(
@@ -50,6 +50,9 @@ export async function executeMtimeMode(
 
   const metadata = {
     discoveryCommand: discovery.command,
+    ...(discovery.invocations && {
+      discoveryInvocations: discovery.invocations,
+    }),
     discoveredFiles: discovery.files.length,
     mtimeDiscoveryCapped: discovery.limitReached,
   };
@@ -66,6 +69,7 @@ export async function executeMtimeMode(
       },
       signal,
       cli,
+      { deadline },
     );
     return {
       ...fallback,

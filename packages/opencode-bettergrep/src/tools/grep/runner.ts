@@ -9,7 +9,7 @@ import {
   resolveGrepCliWithAutoInstall,
 } from './resolver';
 import { createEmptyResult } from './result-utils';
-import { planRgInvocation } from './rg-args';
+import { planRgSearch } from './rg-args';
 import {
   AbortWaitError,
   createGlobalAbortState,
@@ -40,7 +40,7 @@ function planSearch(input: NormalizedGrepInput, cli: ResolvedGrepCli) {
   return {
     kind: 'direct',
     cli,
-    invocation: planRgInvocation(input, cli.path),
+    ...planRgSearch(input, cli.path),
   } as const;
 }
 
@@ -72,12 +72,10 @@ export const runRipgrep: GrepRunner = async (input, signal) => {
         try {
           return plan.kind === 'mtime'
             ? await executeMtimeMode(scoped, abort.signal, cli, plan, deadline)
-            : await executeDirectMode(
-                scoped,
-                abort.signal,
-                cli,
-                plan.invocation,
-              );
+            : await executeDirectMode(scoped, abort.signal, cli, {
+                plan,
+                deadline,
+              });
         } catch (error) {
           if (
             abort.signal.aborted ||
@@ -99,11 +97,19 @@ export const runRipgrep: GrepRunner = async (input, signal) => {
         source: 'missing-rg',
       });
     const discovery = preview.kind === 'mtime';
-    const { command } = preview.invocation;
+    const invocations =
+      preview.kind !== 'grep' ? preview.invocations : undefined;
+    const command = preview.invocation?.command ?? invocations?.[0]?.command;
     result = {
       ...createEmptyResult(input, discovery ? undefined : command),
       strategy: discovery ? 'mtime-hybrid' : 'direct',
       discoveryCommand: discovery ? command : undefined,
+      ...(invocations?.length && {
+        cwd: invocations[0].cwd,
+        ...(discovery
+          ? { discoveryInvocations: invocations }
+          : { invocations }),
+      }),
       truncated: abort.signal.aborted,
       timedOut: abort.getTimedOut(),
       cancelled: abort.getCancelled(),

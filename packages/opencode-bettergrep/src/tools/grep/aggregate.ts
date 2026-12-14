@@ -63,6 +63,7 @@ export class GrepAggregator {
   private totalMatches = 0;
   private limitReached = false;
   private stopReady = false;
+  private duplicate = false;
   private drainKey?: string;
   private summary?: GrepSummaryData;
 
@@ -71,15 +72,24 @@ export class GrepAggregator {
       NormalizedGrepInput,
       'afterContext' | 'beforeContext' | 'cwd' | 'maxResults'
     >,
+    private readonly seen?: ReadonlySet<string>,
   ) {}
 
   consume(event: RgJsonEvent): void {
     switch (event.type) {
+      case 'begin': {
+        // Overlapping roots emit a second entire group, including context.
+        const key =
+          event.data.path && this.resolvePathInfo(event.data.path).pathKey;
+        this.duplicate =
+          !!key && (this.files.has(key) || !!this.seen?.has(key));
+        break;
+      }
       case 'match':
-        this.consumeMatch(event);
+        if (!this.duplicate) this.consumeMatch(event);
         break;
       case 'context':
-        this.consumeContext(event);
+        if (!this.duplicate) this.consumeContext(event);
         break;
       case 'summary':
         this.consumeSummary(event);

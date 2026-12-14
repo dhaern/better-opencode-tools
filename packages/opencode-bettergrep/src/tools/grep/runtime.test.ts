@@ -75,13 +75,7 @@ function direct(spawn?: typeof spawnRipgrep) {
     { pattern: 'needle' },
     createRepoContext(process.cwd()),
   );
-  return executeDirectMode(
-    input,
-    new AbortController().signal,
-    cli,
-    undefined,
-    spawn,
-  );
+  return executeDirectMode(input, new AbortController().signal, cli, { spawn });
 }
 
 test('synchronous and asynchronous ENOENT report the actual missing backend', async () => {
