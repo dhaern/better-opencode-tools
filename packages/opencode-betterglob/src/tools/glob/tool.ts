@@ -78,16 +78,15 @@ export function createGlobTool(
         const { signal } = clock;
 
         try {
-          // Only trusted roots may be expanded before external_directory.
+          // Never look up a junction's siblings before external_directory.
           const expand = createPathExpander(ctx);
-          const directory = expand(scope.cwd);
-          const trusted = (root: string, expanded: string) =>
-            root !== expanded && containsPath(root, scope.resolvedPath)
-              ? root
-              : expanded;
+          const trusted = (root: string) =>
+            root.includes('~') && !containsPath(root, scope.resolvedPath)
+              ? expand(root, 'preflight')
+              : root;
           const preflight = {
-            directory: trusted(scope.cwd, directory),
-            worktree: trusted(scope.worktreeRoot, expand(scope.worktreeRoot)),
+            directory: trusted(scope.cwd),
+            worktree: trusted(scope.worktreeRoot),
             searchPath: scope.resolvedPath,
           };
           await clock.permission(() => askExternalDirectory(ctx, preflight));
@@ -103,6 +102,7 @@ export function createGlobTool(
             normalizedInput.searchPath !== preflight.searchPath ||
             normalizedInput.worktree !== preflight.worktree
           ) {
+            const directory = expand(scope.cwd, 'preflight');
             await clock.permission(() =>
               askExternalDirectory(ctx, {
                 directory,
