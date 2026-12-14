@@ -185,7 +185,8 @@ posix.each(['cancel', 'timeout'] as const)(
     const ready = once(watcher, 'change');
     const controller = new AbortController();
     spyOn(cliProbe, 'ensureGnuGrep').mockResolvedValue(undefined);
-    const script = `process.stdout.write('sample\\x002:needle\\n', () => require('fs').writeFileSync(${JSON.stringify(marker)},'ready'));setInterval(()=>{},1000)`;
+    const kill = spyOn(process, 'kill');
+    const script = `process.stdout.write('sample\\x002:needle\\n', () => require('fs').writeFileSync(${JSON.stringify(marker)},String(process.pid)));setInterval(()=>{},1000)`;
     jest.useFakeTimers();
     try {
       const pending = search(
@@ -199,6 +200,10 @@ posix.each(['cancel', 'timeout'] as const)(
       if (cause === 'timeout') jest.advanceTimersByTime(1000);
       else controller.abort();
       const result = await pending;
+      expect(kill).toHaveBeenCalledWith(
+        -Number(readFileSync(marker, 'utf8')),
+        'SIGTERM',
+      );
       expect(result.totalMatches).toBe(1);
       expect(result.files[0].matches[0].lineText).toBe('needle');
       expect(result.cancelled).toBe(cause === 'cancel');

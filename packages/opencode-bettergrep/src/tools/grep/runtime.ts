@@ -207,7 +207,7 @@ export function spawnRipgrep(
   cwd: string,
   env?: NodeJS.ProcessEnv,
 ): GrepProcess {
-  return crossSpawn(command, { cwd, stdout: 'pipe', stderr: 'pipe', env });
+  return crossSpawn(command, { cwd, env, processGroup: true });
 }
 
 export async function runSearchProcess<T>(
