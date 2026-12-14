@@ -1,5 +1,6 @@
 /// <reference types="bun-types" />
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, jest, test } from 'bun:test';
+import { stubProcess } from '../tools/grep/test-helpers';
 import { crossSpawn, waitForProcessOutputWithAbortGrace } from './compat';
 
 describe('utils/compat', () => {
@@ -21,31 +22,8 @@ describe('utils/compat', () => {
   });
 
   test('aborted output waits destroy pipes after the cleanup grace', async () => {
-    let stdoutDestroyed = false;
-    let stderrDestroyed = false;
-    const killed: Array<NodeJS.Signals | number | undefined> = [];
-    const proc = {
-      proc: {
-        stdout: {
-          destroy: () => {
-            stdoutDestroyed = true;
-          },
-        },
-        stderr: {
-          destroy: () => {
-            stderrDestroyed = true;
-          },
-        },
-      },
-      exited: Promise.resolve(0),
-      kill: (signal?: NodeJS.Signals | number) => {
-        killed.push(signal);
-        return true;
-      },
-      get exitCode() {
-        return null;
-      },
-    } as any;
+    jest.useFakeTimers();
+    const { proc, stdout, stderr, exit, kill } = stubProcess();
     const controller = new AbortController();
 
     const pendingOutput = new Promise<never>(() => undefined);
@@ -54,11 +32,18 @@ describe('utils/compat', () => {
       pendingOutput,
       controller.signal,
     );
-    controller.abort();
-
-    expect(await resultPromise).toBe('aborted');
-    expect(stdoutDestroyed).toBe(true);
-    expect(stderrDestroyed).toBe(true);
-    expect(killed).toEqual([undefined]);
+    try {
+      controller.abort();
+      exit.resolve(0);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(stdout.destroyed).toBe(false);
+      jest.runAllTimers();
+      expect(await resultPromise).toBe('aborted');
+      expect(stdout.destroyed).toBe(true);
+      expect(stderr.destroyed).toBe(true);
+      expect(kill.mock.calls).toEqual([[undefined]]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

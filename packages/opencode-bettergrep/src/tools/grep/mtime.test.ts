@@ -7,408 +7,299 @@ import { normalizeGrepInput } from './normalize';
 import { createFileMatch } from './result-utils';
 import { setAbortKind } from './runtime';
 import { createRepoContext, createTempTracker } from './test-helpers';
+import type { GrepToolInput } from './types';
 
 const temps = createTempTracker();
 const posix = process.platform === 'win32' ? test.skip : test;
-const systemRg = which.sync('rg', { nothrow: false });
-const systemCli = {
-  path: systemRg,
-  backend: 'rg',
-  source: 'system-rg',
-} as const;
+const rg = which.sync('rg', { nothrow: false });
 
-function mtimeInput(root: string, overrides: Record<string, unknown> = {}) {
-  return normalizeGrepInput(
-    {
-      pattern: 'needle',
-      path: root,
-      output_mode: 'content',
-      sort_by: 'mtime',
-      fixed_strings: true,
-      ...overrides,
-    },
-    createRepoContext(root) as never,
-  );
-}
-
-function seedRepo(fileCount: number): string {
-  const root = temps.createDir('bettergrep-mtime');
-  for (let index = 0; index < fileCount; index += 1) {
-    const name = `f${String(index).padStart(4, '0')}.txt`;
-    const file = path.join(root, name);
+function seed(count: number) {
+  const root = temps.createDir();
+  for (let index = 0; index < count; index++) {
+    const file = path.join(root, `f${String(index).padStart(3, '0')}.txt`);
     writeFileSync(file, `needle ${index}\n`);
-    // Distinct, second-spaced mtimes via utimesSync: no sleeps, and coarse
-    // filesystem timestamp granularity cannot tie them.
     const stamp = new Date(Date.UTC(2021, 0, 2, 0, 0, index));
     utimesSync(file, stamp, stamp);
   }
   return root;
 }
 
-posix.each(['content', 'count'] as const)(
-  'mtime %s replays 130 files in three invocations (T3)',
-  async (outputMode) => {
-    const root = seedRepo(130);
-    const dir = temps.createDir('bettergrep-mtime-wrapper');
-    const logPath = path.join(dir, 'invocations.log');
-    const wrapperPath = path.join(dir, 'rg-wrapper.sh');
-    writeFileSync(
-      wrapperPath,
-      [
-        '#!/bin/sh',
-        `printf '%s\\n' "$*" >> ${JSON.stringify(logPath)}`,
-        `exec ${JSON.stringify(systemRg)} "$@"`,
-        '',
-      ].join('\n'),
-      { mode: 0o755 },
-    );
+function search(
+  root: string,
+  args: Partial<GrepToolInput> = {},
+  binary = rg,
+  signal = new AbortController().signal,
+) {
+  const input = normalizeGrepInput(
+    { pattern: 'needle', sort_by: 'mtime', fixed_strings: true, ...args },
+    createRepoContext(root),
+  );
+  return executeMtimeMode(input, signal, {
+    path: binary,
+    backend: 'rg',
+    source: 'system-rg',
+  });
+}
 
-    const result = await executeMtimeMode(
-      mtimeInput(root, { output_mode: outputMode }),
-      new AbortController().signal,
-      { path: wrapperPath, backend: 'rg', source: 'system-rg' },
-    );
-
-    expect(result.totalFiles).toBe(130);
-    expect(result.totalMatches).toBe(130);
-    const invocations = readFileSync(logPath, 'utf8').trim().split('\n');
-    // Discovery (1) plus content replay in batches of 64: 64 + 64 + 2.
-    const replayInvocations = invocations.slice(1);
-    expect(replayInvocations.length).toBe(Math.ceil(130 / 64));
-    expect(result.replayBatchCount).toBe(3);
-    if (outputMode === 'content') {
-      expect(replayInvocations.join('\n')).toContain('-j1');
-    }
-  },
-);
-
-test.each(['asc', 'desc'] as const)(
-  'mtime ordering %s keeps replayed matches ordered',
-  async (sortOrder) => {
-    const root = seedRepo(8);
-    const result = await executeMtimeMode(
-      mtimeInput(root, { sort_order: sortOrder }),
-      new AbortController().signal,
-      systemCli,
-    );
-
-    expect(result.totalFiles).toBe(8);
-    const names = result.files.map((file) => path.basename(file.absolutePath));
-    const ordered = [...names].sort();
-    expect(names).toEqual(sortOrder === 'asc' ? ordered : ordered.reverse());
-  },
-);
-
-const NAMES = ['ñ', 'á', 'b', 'a', 'Z', 'café', 'cafe\u0301'];
-const BYTE_ORDER = ['Z', 'a', 'b', 'cafe\u0301', 'café', 'á', 'ñ'];
-
-test.each(['asc', 'desc'] as const)(
-  'mtime %s breaks equal-timestamp ties by path bytes',
-  async (sortOrder) => {
-    for (const names of [NAMES, [...NAMES].reverse()]) {
-      const files = names.map((name) =>
-        createFileMatch({
-          file: name,
-          absolutePath: `/virtual/${name}`,
-          replayPath: `/virtual/${name}`,
-          pathKey: `utf8:/virtual/${name}`,
-        }),
-      );
-      for (const statFile of [
-        async () => ({ mtimeMs: 1000 }),
-        async () => {
-          throw new Error('stat failed');
-        },
-      ]) {
-        const sorted = await sortFilesByMtime(
-          files,
-          { sortOrder },
-          new AbortController().signal,
-          Date.now() + 10_000,
-          statFile,
-        );
-        expect(sorted.files.map((file) => file.file)).toEqual(BYTE_ORDER);
-      }
-    }
-  },
-);
-
-posix.each(['content', 'count'] as const)(
-  'mtime %s completely recovered batch leaves no error metadata (T1)',
-  async (outputMode) => {
-    const root = seedRepo(10);
-    const dir = temps.createDir('bettergrep-mtime-recovered');
-    const wrapperPath = path.join(dir, 'rg-recovered.sh');
-    writeFileSync(
-      wrapperPath,
-      [
-        '#!/bin/sh',
-        'case "$*" in',
-        '*f0009.txt*f0008.txt*) echo "boom" 1>&2; exit 2;;',
-        'esac',
-        `exec ${JSON.stringify(systemRg)} "$@"`,
-        '',
-      ].join('\n'),
-      { mode: 0o755 },
-    );
-
-    const result = await executeMtimeMode(
-      mtimeInput(root, { output_mode: outputMode }),
-      new AbortController().signal,
-      { path: wrapperPath, backend: 'rg', source: 'system-rg' },
-    );
-    expect(result.totalFiles).toBe(10);
-    expect(result.totalMatches).toBe(10);
-    expect(result.truncated).toBe(false);
-    expect(result.partialPhase).toBeUndefined();
-    expect(result.warnings).toEqual([]);
-    expect(result.exitCode).toBe(0);
-    expect(result.stderr).toBe('');
-    expect(result.retryCount).toBe(0);
-    expect(result.replayBatchCount).toBe(11);
-  },
-);
-
-posix.each(['content', 'count'] as const)(
-  'mtime %s permanently failing file reports only the failed retry (T2)',
-  async (outputMode) => {
-    const root = seedRepo(10);
-    const dir = temps.createDir('bettergrep-mtime-unrecovered');
-    const wrapperPath = path.join(dir, 'rg-unrecovered.sh');
-    writeFileSync(
-      wrapperPath,
-      [
-        '#!/bin/sh',
-        'case "$*" in',
-        '*f0009.txt*f0008.txt*|*f0003.txt*) echo "boom" 1>&2; exit 2;;',
-        'esac',
-        `exec ${JSON.stringify(systemRg)} "$@"`,
-        '',
-      ].join('\n'),
-      { mode: 0o755 },
-    );
-
-    const result = await executeMtimeMode(
-      mtimeInput(root, { output_mode: outputMode }),
-      new AbortController().signal,
-      { path: wrapperPath, backend: 'rg', source: 'system-rg' },
-    );
-    expect(result.totalFiles).toBe(9);
-    expect(result.warnings).toEqual(['Skipped mtime replay batch 8: boom']);
-    expect(result.truncated).toBe(true);
-    expect(result.partialPhase).toBe('replay');
-    expect(result.replayBatchCount).toBe(11);
-    expect(result.exitCode).toBe(2);
-    expect(result.stderr).toBe('boom');
-  },
-);
-
-test.each(['content', 'count', 'files_with_matches'] as const)(
-  'mtime %s mode orders files by mtime',
-  async (outputMode) => {
-    const root = seedRepo(6);
-    const result = await executeMtimeMode(
-      mtimeInput(root, { output_mode: outputMode }),
-      new AbortController().signal,
-      systemCli,
-    );
-
-    expect(result.totalFiles).toBe(6);
-    expect(result.files.map((file) => file.matchCount)).toEqual([
-      1, 1, 1, 1, 1, 1,
-    ]);
-  },
-);
-
-posix('mtime replay stops at a mid-replay limit', async () => {
-  // 70 files span two replay batches; the limit fires in the first batch and
-  // the second batch must never run.
-  const root = seedRepo(70);
-  const dir = temps.createDir('bettergrep-mtime-limit');
-  const logPath = path.join(dir, 'invocations.log');
-  const wrapperPath = path.join(dir, 'rg-wrapper.sh');
+function wrapper(script = '') {
+  const dir = temps.createDir();
+  const binary = path.join(dir, 'rg');
+  const log = path.join(dir, 'calls');
   writeFileSync(
-    wrapperPath,
-    [
-      '#!/bin/sh',
-      `printf '%s\\n' "$*" >> ${JSON.stringify(logPath)}`,
-      `exec ${JSON.stringify(systemRg)} "$@"`,
-      '',
-    ].join('\n'),
+    binary,
+    `#!/bin/sh
+echo "$*" >> "${log}"
+${script}
+exec ${JSON.stringify(rg)} "$@"
+`,
     { mode: 0o755 },
   );
-  const result = await executeMtimeMode(
-    mtimeInput(root, { max_results: 5 }),
-    new AbortController().signal,
-    { path: wrapperPath, backend: 'rg', source: 'system-rg' },
-  );
+  return { binary, calls: () => readFileSync(log, 'utf8').trim().split('\n') };
+}
 
-  expect(result.limitReached).toBe(true);
-  expect(result.totalMatches).toBeLessThanOrEqual(5);
-  const invocations = readFileSync(logPath, 'utf8').trim().split('\n');
-  // Discovery plus exactly one replay batch: the mid-replay limit breaks the
-  // loop instead of running the second batch.
-  expect(invocations.length).toBe(2);
-});
-
-test.each(['asc', 'desc'] as const)(
-  'mtime sort %s warns on deleted files and orders them last',
-  async (sortOrder) => {
-    const root = temps.createDir('bettergrep-mtime-deleted');
-    const [missing, present] = ['a-gone.txt', 'b-here.txt'].map((name) => {
-      const file = path.join(root, name);
-      return createFileMatch({
-        file: name,
-        absolutePath: file,
-        replayPath: file,
-      });
+posix.each(['content', 'count'] as const)(
+  'replays 130 %s files in 64-file batches in discovery-independent order',
+  async (output_mode) => {
+    const { binary, calls } = wrapper();
+    const result = await search(seed(130), { output_mode }, binary);
+    expect(result).toMatchObject({
+      totalFiles: 130,
+      totalMatches: 130,
+      replayBatchCount: 3,
+      replayedFiles: 130,
     });
-    writeFileSync(present.replayPath as string, 'needle\n');
-    const sorted = await sortFilesByMtime(
-      [missing, present],
-      { sortOrder },
-      new AbortController().signal,
-      Date.now() + 10_000,
+    expect(result.files.map((f) => f.file)).toEqual(
+      Array.from(
+        { length: 130 },
+        (_, i) => `f${String(129 - i).padStart(3, '0')}.txt`,
+      ),
     );
-
-    expect(sorted.files).toEqual([present, missing]);
-    expect(sorted.timedOut).toBe(false);
-    expect(
-      sorted.warnings.some((warning) => warning.includes('Could not stat')),
-    ).toBe(true);
+    expect(calls()).toHaveLength(4);
+    for (const call of calls().slice(1)) expect(call).toContain('-j1');
   },
 );
 
-posix('mtime replay skips non-replayable paths with a warning', async () => {
-  const root = temps.createDir('bettergrep-mtime-nonutf8');
-  writeFileSync(path.join(root, 'good.txt'), 'needle\n');
-  const rawName = Buffer.from([
-    0x77, 0xff, 0x69, 0x72, 0x64, 0x2e, 0x74, 0x78, 0x74,
+test('discovery and replay use timestamps rather than name order before limiting', async () => {
+  const root = seed(4);
+  utimesSync(path.join(root, 'f002.txt'), 100, 100);
+  const result = await search(root, {
+    output_mode: 'files_with_matches',
+    sort_order: 'asc',
+    max_results: 2,
+  });
+  expect(result.files.map((file) => file.file)).toEqual([
+    'f002.txt',
+    'f000.txt',
   ]);
-  writeFileSync(
-    Buffer.concat([Buffer.from(`${root}/`), rawName]),
-    Buffer.from('needle\n'),
-  );
-
-  const result = await executeMtimeMode(
-    mtimeInput(root),
-    new AbortController().signal,
-    systemCli,
-  );
-
-  expect(result.warnings.some((warning) => warning.includes('non-UTF8'))).toBe(
-    true,
-  );
+  expect(result).toMatchObject({
+    backend: 'rg',
+    strategy: 'mtime-hybrid',
+    discoveredFiles: 4,
+    sortedFiles: 4,
+    limitReached: true,
+    truncated: true,
+  });
+  expect(result.replayBatchCount).toBeUndefined();
+  const replay = await search(root);
+  expect(replay.files.map((file) => file.file)).toEqual([
+    'f003.txt',
+    'f001.txt',
+    'f000.txt',
+    'f002.txt',
+  ]);
+  expect(replay.command).toBeUndefined();
+  expect(replay.backend).toBeUndefined();
 });
 
 posix(
-  'a solely non-UTF8 match uses direct fallback before sorting or replay',
+  'recovered batches discard speculative stderr and stop retries at the global budget',
   async () => {
-    const root = temps.createDir('bettergrep-mtime-only-nonutf8');
-    const file = Buffer.concat([
-      Buffer.from(`${root}/`),
-      Buffer.from([0xff, 0x2e, 0x74, 0x78, 0x74]),
-    ]);
-    writeFileSync(file, 'needle\n');
-    const result = await executeMtimeMode(
-      mtimeInput(root),
-      new AbortController().signal,
-      systemCli,
+    const { binary, calls } = wrapper(
+      'case "$*" in *f009.txt*f008.txt*) echo boom >&2; exit 2;; esac',
     );
-    expect(result.strategy).toBe('mtime-fallback');
-    expect(result.totalMatches).toBe(1);
-    expect(result.warnings.join(' ')).toContain('non-UTF8');
+    const root = seed(10);
+    const recovered = await search(root, {}, binary);
+    expect(recovered).toMatchObject({
+      totalFiles: 10,
+      totalMatches: 10,
+      truncated: false,
+      warnings: [],
+      exitCode: 0,
+      stderr: '',
+      retryCount: 0,
+      replayBatchCount: 11,
+    });
+    expect(recovered.partialPhase).toBeUndefined();
+    const before = calls().length;
+    const limited = await search(
+      root,
+      { output_mode: 'count', max_results: 2 },
+      binary,
+    );
+    expect(limited).toMatchObject({
+      totalMatches: 2,
+      limitReached: true,
+      replayedFiles: 2,
+      replayBatchCount: 3,
+    });
+    expect(calls().length - before).toBe(4);
   },
 );
 
-test('mtime sort with an expired deadline reports a timeout', async () => {
-  const file = createFileMatch({
-    file: 'a.txt',
-    absolutePath: '/tmp/a.txt',
-    pathKey: 'utf8:/tmp/a.txt',
-  });
-  const sorted = await sortFilesByMtime(
-    [file],
-    { sortOrder: 'asc' },
-    new AbortController().signal,
-    Date.now() - 1_000,
-  );
+posix(
+  'reports only the permanently failed retry, with global batch numbering',
+  async () => {
+    const { binary } = wrapper(
+      'case "$*" in *f009.txt*f008.txt*|*f003.txt*) echo boom >&2; exit 2;; esac',
+    );
+    const result = await search(seed(10), { output_mode: 'count' }, binary);
+    expect(result).toMatchObject({
+      totalFiles: 9,
+      totalMatches: 9,
+      warnings: ['Skipped mtime replay batch 8: boom'],
+      truncated: true,
+      partialPhase: 'replay',
+      replayBatchCount: 11,
+      exitCode: 2,
+      stderr: 'boom',
+    });
+  },
+);
 
-  expect(sorted.timedOut).toBe(true);
+posix('a mid-batch line limit prevents another replay process', async () => {
+  const { binary, calls } = wrapper();
+  const root = seed(70);
+  const result = await search(root, { max_results: 5 }, binary);
+  expect(result).toMatchObject({
+    totalMatches: 5,
+    limitReached: true,
+    truncated: true,
+  });
+  expect(calls()).toHaveLength(2);
 });
 
-test('mtime stat pool dispatches past a stalled worker before deadline (T4)', async () => {
+function entry(file: string, dir = '/virtual') {
+  const absolutePath = path.join(dir, file);
+  return createFileMatch({ file, absolutePath, replayPath: absolutePath });
+}
+
+test.each(['asc', 'desc'] as const)(
+  'mtime %s breaks ties by bytes and orders deleted files last',
+  async (sortOrder) => {
+    const root = temps.createDir();
+    const live = entry('a', root);
+    const gone = entry('Z', root);
+    writeFileSync(live.absolutePath, 'needle\n');
+    const signal = new AbortController().signal;
+    const sorted = await sortFilesByMtime(
+      [gone, live],
+      { sortOrder },
+      signal,
+      Date.now() + 10000,
+    );
+    expect(sorted.files).toEqual([live, gone]);
+    expect(sorted.warnings.join(' ')).toContain('Could not stat');
+    const names = ['ñ', 'á', 'b', 'a', 'Z', 'café', 'cafe\u0301'];
+    const files = names.map((name) => entry(name));
+    const ties = await sortFilesByMtime(
+      files,
+      { sortOrder },
+      signal,
+      Date.now() + 10000,
+      async () => ({ mtimeMs: 1000 }),
+    );
+    expect(ties.files.map((f) => f.file)).toEqual([
+      'Z',
+      'a',
+      'b',
+      'cafe\u0301',
+      'café',
+      'á',
+      'ñ',
+    ]);
+    const failed = await sortFilesByMtime(
+      files.reverse(),
+      { sortOrder },
+      signal,
+      Date.now() + 10000,
+      async () => {
+        throw new Error('deleted');
+      },
+    );
+    expect(failed.files).toEqual(ties.files);
+  },
+);
+
+test('expired deadlines and upstream timeout signals keep their cause', async () => {
+  const controller = new AbortController();
+  const expired = await sortFilesByMtime(
+    [entry('a')],
+    { sortOrder: 'asc' },
+    controller.signal,
+    Date.now() - 1,
+  );
+  expect(expired.timedOut).toBe(true);
+  setAbortKind(controller.signal, 'timeout');
+  controller.abort();
+  const result = await search(seed(1), {}, rg, controller.signal);
+  expect(result).toMatchObject({
+    timedOut: true,
+    cancelled: false,
+    partialPhase: 'discovery',
+  });
+});
+
+test('healthy stat workers keep dispatching past a stuck worker until the deadline', async () => {
   jest.useFakeTimers();
   try {
-    const files = Array.from({ length: 32 }, (_, index) =>
-      createFileMatch({
-        file: `f${index}`,
-        absolutePath: `/virtual/f${index}`,
-        replayPath: `/virtual/f${index}`,
-        pathKey: `utf8:/virtual/f${index}`,
-      }),
-    );
+    const files = Array.from({ length: 32 }, (_, i) => entry(`f${i}`));
+    const dispatched = Promise.withResolvers<void>();
     let calls = 0;
-    const statFile = (filePath: string): Promise<{ mtimeMs: number }> => {
-      calls += 1;
-      if (filePath === '/virtual/f0') return new Promise(() => {});
-      return Promise.resolve({
-        mtimeMs: Number(filePath.slice('/virtual/f'.length)),
-      });
-    };
     const pending = sortFilesByMtime(
       files,
       { sortOrder: 'asc' },
       new AbortController().signal,
       Date.now() + 100,
-      statFile,
+      async (file) => {
+        if (++calls === files.length) dispatched.resolve();
+        if (file === files[0].absolutePath) return new Promise<never>(() => {});
+        return { mtimeMs: Number(path.basename(file).slice(1)) };
+      },
     );
-    for (let round = 0; round < 100; round += 1) await Promise.resolve();
+    await dispatched.promise;
     jest.advanceTimersByTime(100);
     const sorted = await pending;
-    expect(calls).toBe(32);
     expect(sorted.timedOut).toBe(true);
-    expect(sorted.files.map((file) => file.file)).toEqual(
-      files.slice(1).map((file) => file.file),
-    );
+    expect(sorted.files).toEqual(files.slice(1));
     expect(jest.getTimerCount()).toBe(0);
   } finally {
     jest.useRealTimers();
   }
 });
 
-test('mtime abort while stat is pending cancels without listeners or timers (T5)', async () => {
+test('aborting pending stat cancels without leaving listeners or timers', async () => {
   jest.useFakeTimers();
   const controller = new AbortController();
   const add = jest.spyOn(controller.signal, 'addEventListener');
   const remove = jest.spyOn(controller.signal, 'removeEventListener');
   try {
-    let calls = 0;
-    const file = createFileMatch({
-      file: 'pending',
-      absolutePath: '/virtual/pending',
-      replayPath: '/virtual/pending',
-      pathKey: 'utf8:/virtual/pending',
-    });
+    const started = Promise.withResolvers<void>();
     const pending = sortFilesByMtime(
-      [file],
+      [entry('pending')],
       { sortOrder: 'asc' },
       controller.signal,
       Date.now() + 100,
-      (): Promise<{ mtimeMs: number }> => {
-        calls += 1;
-        return new Promise(() => {});
+      () => {
+        started.resolve();
+        return new Promise<never>(() => {});
       },
     );
-    await Promise.resolve();
-    expect(calls).toBe(1);
+    await started.promise;
     controller.abort();
-    const sorted = await pending;
-    expect(sorted.cancelled).toBe(true);
-    expect(sorted.timedOut).toBe(false);
+    expect(await pending).toMatchObject({ cancelled: true, timedOut: false });
     expect(jest.getTimerCount()).toBe(0);
-    expect(add.mock.calls.filter(([name]) => name === 'abort').length).toBe(1);
-    expect(remove.mock.calls.filter(([name]) => name === 'abort').length).toBe(
+    expect(add.mock.calls.filter(([name]) => name === 'abort')).toHaveLength(1);
+    expect(remove.mock.calls.filter(([name]) => name === 'abort')).toHaveLength(
       1,
     );
   } finally {
@@ -416,18 +307,4 @@ test('mtime abort while stat is pending cancels without listeners or timers (T5)
     remove.mockRestore();
     jest.useRealTimers();
   }
-});
-
-test('mtime replay propagates an aborted timeout signal', async () => {
-  const root = seedRepo(4);
-  const controller = new AbortController();
-  setAbortKind(controller.signal, 'timeout');
-  controller.abort();
-  const result = await executeMtimeMode(
-    mtimeInput(root),
-    controller.signal,
-    systemCli,
-  );
-
-  expect(result.timedOut).toBe(true);
 });

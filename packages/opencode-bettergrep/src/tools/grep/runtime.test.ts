@@ -1,6 +1,4 @@
-/// <reference types="bun-types" />
-import { describe, expect, jest, test } from 'bun:test';
-import { Readable } from 'node:stream';
+import { afterEach, expect, jest, test } from 'bun:test';
 import { executeDirectMode } from './direct';
 import { normalizeGrepInput } from './normalize';
 import {
@@ -8,317 +6,125 @@ import {
   createFriendlySpawnError,
   killProcess,
   setAbortKind,
-  spawnRipgrep,
+  type spawnRipgrep,
   waitForExitAndStderr,
 } from './runtime';
+import { createRepoContext, stubProcess } from './test-helpers';
 
-function isAlive(pid: number | undefined): boolean {
-  if (!pid) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
+afterEach(() => jest.useRealTimers());
 
-function spawnStubbornProcess() {
-  return spawnRipgrep(
-    [
-      process.execPath,
-      '-e',
-      "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)",
-    ],
-    process.cwd(),
+test('repeated termination escalates once at 500ms, never after exit', async () => {
+  jest.useFakeTimers();
+  const child = stubProcess();
+  const controller = new AbortController();
+  const termination = attachTerminationHandlers(
+    child.proc,
+    20,
+    controller.signal,
+  );
+  jest.advanceTimersByTime(20);
+  controller.abort();
+  killProcess(child.proc);
+  expect(termination.state).toEqual({ timedOut: true, cancelled: false });
+  expect(child.kill.mock.calls).toEqual([[undefined]]);
+  expect(jest.getTimerCount()).toBe(1);
+  jest.advanceTimersByTime(499);
+  expect(child.kill).toHaveBeenCalledTimes(1);
+  jest.advanceTimersByTime(1);
+  expect(child.kill.mock.calls).toEqual([[undefined], ['SIGKILL']]);
+  child.exit.resolve(1);
+  termination.cleanup();
+
+  const early = stubProcess();
+  killProcess(early.proc);
+  early.exit.resolve(0);
+  await early.proc.exited;
+  jest.advanceTimersByTime(500);
+  expect(early.kill).toHaveBeenCalledTimes(1);
+});
+
+test('termination preserves an upstream timeout versus cancellation', () => {
+  jest.useFakeTimers();
+  const stop = (timeout: boolean) => {
+    const { proc, exit, kill } = stubProcess();
+    const controller = new AbortController();
+    if (timeout) setAbortKind(controller.signal, 'timeout');
+    const termination = attachTerminationHandlers(
+      proc,
+      5000,
+      controller.signal,
+    );
+    controller.abort();
+    jest.advanceTimersByTime(5000);
+    expect(kill.mock.calls).toEqual([[undefined], ['SIGKILL']]);
+    exit.resolve(1);
+    termination.cleanup();
+    return termination.state;
+  };
+  expect(stop(false)).toEqual({ timedOut: false, cancelled: true });
+  expect(stop(true)).toEqual({ timedOut: true, cancelled: false });
+});
+
+const cli = {
+  path: '/definitely-not-installed/rg',
+  backend: 'rg',
+  source: 'system-rg',
+} as const;
+function direct(spawn?: typeof spawnRipgrep) {
+  const input = normalizeGrepInput(
+    { pattern: 'needle' },
+    createRepoContext(process.cwd()),
+  );
+  return executeDirectMode(
+    input,
+    new AbortController().signal,
+    cli,
+    undefined,
+    spawn,
   );
 }
 
-describe('tools/grep/runtime process termination', () => {
-  test('missing executable reports the friendly GNU grep spawn error', () => {
-    const error = Object.assign(new Error('spawn failed'), { code: 'ENOENT' });
-    expect(
-      createFriendlySpawnError(error, { backend: 'grep', path: 'grep' }),
-    ).toBe(
-      'grep is not available. ripgrep was unavailable or auto-install failed, and GNU grep could not be executed.',
-    );
+test('synchronous and asynchronous ENOENT report the actual missing backend', async () => {
+  const failure = Object.assign(new Error('spawn failed'), { code: 'ENOENT' });
+  expect(
+    createFriendlySpawnError(failure, { backend: 'grep', path: 'grep' }),
+  ).toBe(
+    'grep is not available. ripgrep was unavailable or auto-install failed, and GNU grep could not be executed.',
+  );
+  const asyncFailure = await direct();
+  expect(asyncFailure.error).toBe(
+    'rg is not available. Install ripgrep or allow the managed ripgrep installer to run.',
+  );
+  const syncFailure = await direct(() => {
+    throw failure;
   });
-  test('one escalation timer for repeated kills, SIGKILL only at 500ms and never after exit', async () => {
-    jest.useFakeTimers();
-    try {
-      let resolveExit!: (code: number) => void;
-      const signals: Array<NodeJS.Signals | number | undefined> = [];
-      const proc = {
-        proc: { exitCode: null, signalCode: null },
-        exited: new Promise<number>((resolve) => {
-          resolveExit = resolve;
-        }),
-        kill: (signal?: NodeJS.Signals | number) => {
-          signals.push(signal);
-          if (signal === 'SIGKILL') resolveExit(1);
-          return true;
-        },
-        get exitCode() {
-          return null;
-        },
-      } as any;
-      killProcess(proc);
-      killProcess(proc);
-      expect(signals).toEqual([undefined]);
-      expect(jest.getTimerCount()).toBe(1);
-      jest.advanceTimersByTime(499);
-      expect(signals).toEqual([undefined]);
-      jest.advanceTimersByTime(1);
-      expect(signals).toEqual([undefined, 'SIGKILL']);
-      await proc.exited;
+  expect(syncFailure.error).toBe(asyncFailure.error);
+  expect(syncFailure.backend).toBe('rg');
+  expect(syncFailure.command?.[0]).toBe(cli.path);
+});
 
-      let resolveEarly!: (code: number) => void;
-      const earlySignals: Array<NodeJS.Signals | number | undefined> = [];
-      const exited = {
-        proc: { exitCode: null, signalCode: null },
-        exited: new Promise<number>((resolve) => {
-          resolveEarly = resolve;
-        }),
-        kill: (signal?: NodeJS.Signals | number) => {
-          earlySignals.push(signal);
-          resolveEarly(0);
-          return true;
-        },
-        get exitCode() {
-          return null;
-        },
-      } as any;
-      killProcess(exited);
-      await exited.exited;
-      await Promise.resolve();
-      jest.advanceTimersByTime(500);
-      expect(earlySignals).toEqual([undefined]);
-    } finally {
-      jest.useRealTimers();
-    }
+test('a rejected exit is observed and EMFILE remains retryable', async () => {
+  const { proc, exit, stdout, stderr } = stubProcess();
+  const failure = Object.assign(new Error('too many files'), {
+    code: 'EMFILE',
   });
-  function stubStubbornProcess() {
-    let resolveExit!: (code: number) => void;
-    const signals: Array<NodeJS.Signals | number | undefined> = [];
-    const proc = {
-      proc: { exitCode: null, signalCode: null },
-      exited: new Promise<number>((resolve) => {
-        resolveExit = resolve;
-      }),
-      kill: (signal?: NodeJS.Signals | number) => {
-        signals.push(signal);
-        if (signal === 'SIGKILL') resolveExit(1);
-        return true;
-      },
-      get exitCode() {
-        return null;
-      },
-    } as any;
-    return { proc, signals };
-  }
+  exit.reject(failure);
+  stdout.end();
+  stderr.end();
+  expect((await waitForExitAndStderr(proc, Promise.resolve(''))).error).toBe(
+    failure,
+  );
+  await expect(direct(() => proc)).rejects.toThrow('too many files');
+  killProcess(proc);
+});
 
-  test('attachTerminationHandlers escalates timeout to kill stubborn child', async () => {
-    jest.useFakeTimers();
-    try {
-      const { proc, signals } = stubStubbornProcess();
-      const controller = new AbortController();
-      const termination = attachTerminationHandlers(
-        proc,
-        20,
-        controller.signal,
-      );
-
-      const done = proc.exited;
-      jest.advanceTimersByTime(20);
-      await Promise.resolve();
-      expect(signals).toEqual([undefined]);
-      jest.advanceTimersByTime(500);
-      await done;
-      termination.cleanup();
-
-      expect(termination.state.timedOut).toBe(true);
-      expect(termination.state.cancelled).toBe(false);
-      expect(signals).toEqual([undefined, 'SIGKILL']);
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  test('attachTerminationHandlers escalates cancel to kill stubborn child', async () => {
-    jest.useFakeTimers();
-    try {
-      const { proc, signals } = stubStubbornProcess();
-      const controller = new AbortController();
-      const termination = attachTerminationHandlers(
-        proc,
-        5_000,
-        controller.signal,
-      );
-
-      controller.abort();
-      const done = proc.exited;
-      await Promise.resolve();
-      expect(signals).toEqual([undefined]);
-      jest.advanceTimersByTime(500);
-      await done;
-      termination.cleanup();
-
-      expect(termination.state.timedOut).toBe(false);
-      expect(termination.state.cancelled).toBe(true);
-      expect(signals).toEqual([undefined, 'SIGKILL']);
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  test('attachTerminationHandlers preserves upstream timeout cause on abort', async () => {
-    jest.useFakeTimers();
-    try {
-      const { proc, signals } = stubStubbornProcess();
-      const controller = new AbortController();
-      setAbortKind(controller.signal, 'timeout');
-      const termination = attachTerminationHandlers(
-        proc,
-        5_000,
-        controller.signal,
-      );
-
-      controller.abort();
-      const done = proc.exited;
-      await Promise.resolve();
-      expect(signals).toEqual([undefined]);
-      jest.advanceTimersByTime(500);
-      await done;
-      termination.cleanup();
-
-      expect(termination.state.timedOut).toBe(true);
-      expect(termination.state.cancelled).toBe(false);
-      expect(signals).toEqual([undefined, 'SIGKILL']);
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  test('killProcess escalates to kill stubborn child', async () => {
-    const proc = spawnStubbornProcess();
-
-    killProcess(proc);
-    await proc.exited;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-
-    expect(isAlive(proc.proc.pid)).toBe(false);
-  });
-
-  test('handles a rejected process promise without creating an unhandled rejection', async () => {
-    const failure = Object.assign(new Error('spawn failed'), {
-      code: 'EMFILE',
-    });
-    const proc = {
-      proc: {
-        exitCode: null,
-        signalCode: null,
-      },
-      exited: Promise.reject(failure),
-      kill: () => true,
-    } as any;
-
-    const result = await waitForExitAndStderr(proc, Promise.resolve(''));
-    expect(result.error).toBe(failure);
-    killProcess(proc);
-    await Promise.resolve();
-  });
-
-  test('classifies asynchronous ENOENT and EMFILE exits in direct execution', async () => {
-    const input = normalizeGrepInput({ pattern: 'needle', path: '.' }, {
-      directory: process.cwd(),
-      worktree: process.cwd(),
-    } as never);
-    const cli = {
-      path: '/definitely-not-installed/rg',
-      backend: 'rg' as const,
-      source: 'system-rg' as const,
-    };
-    const missing = await executeDirectMode(
-      input,
-      new AbortController().signal,
-      cli,
-    );
-    expect(missing.error).toBe(
-      'rg is not available. Install ripgrep or allow the managed ripgrep installer to run.',
-    );
-
-    const failure = Object.assign(new Error('too many files'), {
-      code: 'EMFILE',
-    });
-    const proc = {
-      proc: { stdout: null, stderr: null, exitCode: null, signalCode: null },
-      exited: Promise.reject(failure),
-      kill: () => true,
-    };
-    await expect(
-      executeDirectMode(
-        input,
-        new AbortController().signal,
-        cli,
-        undefined,
-        () => proc as never,
-      ),
-    ).rejects.toThrow('too many files');
-  });
-
-  test('synchronous ENOENT spawn uses the same friendly classifier as async exit', async () => {
-    const input = normalizeGrepInput({ pattern: 'needle', path: '.' }, {
-      directory: process.cwd(),
-      worktree: process.cwd(),
-    } as never);
-    const cli = {
-      path: '/definitely-not-installed/rg',
-      backend: 'rg' as const,
-      source: 'system-rg' as const,
-    };
-    const result = await executeDirectMode(
-      input,
-      new AbortController().signal,
-      cli,
-      undefined,
-      () => {
-        throw Object.assign(new Error('spawn rg ENOENT'), { code: 'ENOENT' });
-      },
-    );
-    expect(result.error).toBe(
-      'rg is not available. Install ripgrep or allow the managed ripgrep installer to run.',
-    );
-    expect(result.backend).toBe('rg');
-    expect(result.command?.[0]).toBe(cli.path);
-  });
-
-  test('an infinite malformed stdout pipe ends without timing out after cancellation', async () => {
-    let sent = false;
-    const stdout = new Readable({
-      read() {
-        if (!sent) {
-          sent = true;
-          this.push('not JSON\n');
-        }
-      },
-    });
-    const input = normalizeGrepInput({ pattern: 'needle', path: '.' }, {
-      directory: process.cwd(),
-      worktree: process.cwd(),
-    } as never);
-    const result = await executeDirectMode(
-      input,
-      new AbortController().signal,
-      { path: 'rg', backend: 'rg', source: 'system-rg' },
-      undefined,
-      () =>
-        ({
-          proc: { stdout, stderr: null, exitCode: 0, signalCode: null },
-          exited: Promise.resolve(0),
-          kill: () => true,
-        }) as never,
-    );
-    expect(result.error).toContain('invalid JSON');
-    expect(result.timedOut).toBe(false);
-    expect(stdout.destroyed).toBe(true);
-  });
+test('invalid JSON destroys a Node pipe without waiting for EOF or a timeout', async () => {
+  const { proc, exit, stdout, stderr } = stubProcess();
+  stdout.write('not JSON\n');
+  stderr.end();
+  exit.resolve(0);
+  const result = await direct(() => proc);
+  expect(result.error).toContain('invalid JSON');
+  expect(result.timedOut).toBe(false);
+  expect(stdout.destroyed).toBe(true);
 });

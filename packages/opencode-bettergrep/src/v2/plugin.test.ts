@@ -25,59 +25,28 @@ test('registers one direct tool with described JSON schema and defaults', async 
   );
 });
 
-test('accepts and clamps symmetric context above 50', async () => {
+test('v2 validates all three context fields before clamping their effective flags', async () => {
   const dir = temp();
   writeFileSync(path.join(dir, 'sample.txt'), 'needle\n');
   const { tool, toolCtx } = await registered(dir);
-  const input = await (tool.input as any)['~standard'].validate({
-    pattern: 'needle',
-    context: 85,
-  });
-  expect(input.issues).toBeUndefined();
-  expect(input.value.context).toBe(85);
-  const result = await tool.execute(input.value, toolCtx);
-  expect(result.metadata).toMatchObject({
-    context: 50,
+  async function check(field: string, flag: string) {
+    const input = await (tool.input as any)['~standard'].validate({
+      pattern: 'needle',
+      [field]: 85,
+    });
+    expect(input.issues).toBeUndefined();
+    expect(input.value[field]).toBe(85);
+    const { metadata } = await tool.execute(input.value, toolCtx);
+    expect(metadata?.[field]).toBe(50);
+    expect(metadata?.command).toEqual(expect.arrayContaining([flag, '50']));
+    return metadata;
+  }
+  expect(await check('context', '-C')).toMatchObject({
     before_context: 50,
     after_context: 50,
   });
-  expect(result.metadata?.command).toEqual(
-    expect.arrayContaining(['-C', '50']),
-  );
-});
-
-test('accepts and clamps before context above 50', async () => {
-  const dir = temp();
-  writeFileSync(path.join(dir, 'sample.txt'), 'needle\n');
-  const { tool, toolCtx } = await registered(dir);
-  const input = await (tool.input as any)['~standard'].validate({
-    pattern: 'needle',
-    before_context: 85,
-  });
-  expect(input.issues).toBeUndefined();
-  expect(input.value.before_context).toBe(85);
-  const result = await tool.execute(input.value, toolCtx);
-  expect(result.metadata?.before_context).toBe(50);
-  expect(result.metadata?.command).toEqual(
-    expect.arrayContaining(['-B', '50']),
-  );
-});
-
-test('accepts and clamps after context above 50', async () => {
-  const dir = temp();
-  writeFileSync(path.join(dir, 'sample.txt'), 'needle\n');
-  const { tool, toolCtx } = await registered(dir);
-  const input = await (tool.input as any)['~standard'].validate({
-    pattern: 'needle',
-    after_context: 85,
-  });
-  expect(input.issues).toBeUndefined();
-  expect(input.value.after_context).toBe(85);
-  const result = await tool.execute(input.value, toolCtx);
-  expect(result.metadata?.after_context).toBe(50);
-  expect(result.metadata?.command).toEqual(
-    expect.arrayContaining(['-A', '50']),
-  );
+  await check('before_context', '-B');
+  await check('after_context', '-A');
 });
 
 test('returns JSON-only metadata and grep summary without output or truncated', async () => {

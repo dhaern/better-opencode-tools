@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, watch } from 'node:fs';
 import { join } from 'node:path';
 import { downloadArchive, findBinaryRecursive } from '../src/rg/archive';
 import { platformCandidates } from '../src/rg/release';
@@ -76,6 +76,12 @@ describe('ripgrep release and archive', () => {
     const dir = temps.createDir();
     const file = join(dir, 'incomplete.tar.gz');
     const maxBytes = 1024;
+    const chunk = new Uint8Array(400);
+    const firstWrite = Promise.withResolvers<void>();
+    const writes = watch(dir, () => {
+      if (statSync(file, { throwIfNoEntry: false })?.size === chunk.length)
+        firstWrite.resolve();
+    });
     const server = Bun.serve({
       hostname: '127.0.0.1',
       port: 0,
@@ -85,9 +91,14 @@ describe('ripgrep release and archive', () => {
         if (request.url.endsWith('/oversize'))
           return new Response(new Uint8Array(maxBytes + 1));
         return new Response(
-          new ReadableStream({
+          new ReadableStream<Uint8Array>({
             start(controller) {
-              controller.enqueue(new Uint8Array(maxBytes + 1));
+              controller.enqueue(chunk);
+              // Even if fetch coalesces the last two writes they cannot exceed maxBytes.
+              void firstWrite.promise.then(() => {
+                controller.enqueue(chunk);
+                controller.enqueue(chunk);
+              });
               // Leave the stream open: the limit must interrupt the transfer.
             },
           }),
@@ -127,6 +138,7 @@ describe('ripgrep release and archive', () => {
       );
       expect(existsSync(oversized)).toBe(false);
     } finally {
+      writes.close();
       server.stop(true);
     }
   });

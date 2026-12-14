@@ -1,7 +1,9 @@
 /// <reference types="bun-types" />
-import { test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
+import { mock, test } from 'bun:test';
+import { type ChildProcess, spawnSync } from 'node:child_process';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import type { GrepProcess } from './runtime';
 import type { GrepSearchResult } from './types';
 
 export {
@@ -21,16 +23,24 @@ export const hasGnuGrep =
   grepVersion.status === 0 && /GNU grep/.test(grepVersion.stdout);
 export const testGnuGrep = hasGnuGrep ? test : test.skip;
 
-export function createTextStream(chunks: string[]): ReadableStream<Uint8Array> {
-  const encoder = new TextEncoder();
-  return new ReadableStream({
-    start(controller) {
-      for (const chunk of chunks) {
-        controller.enqueue(encoder.encode(chunk));
-      }
-      controller.close();
-    },
-  });
+export function stubProcess() {
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const exit = Promise.withResolvers<number>();
+  const kill = mock<GrepProcess['kill']>(() => true);
+  const pipes: Pick<
+    ChildProcess,
+    'stdout' | 'stderr' | 'exitCode' | 'signalCode'
+  > = { stdout, stderr, exitCode: null, signalCode: null };
+  const proc: GrepProcess = {
+    proc: pipes as ChildProcess,
+    exitCode: null,
+    exited: exit.promise,
+    kill,
+    stdout: async () => '',
+    stderr: async () => '',
+  };
+  return { proc, stdout, stderr, exit, kill };
 }
 
 export function buildResult(directory: string): GrepSearchResult {

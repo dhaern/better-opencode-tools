@@ -5,6 +5,7 @@ import type {
   ToolContext,
   ToolEditor,
 } from '@opencode/plugin/promise/tool';
+import type { ToolContext as V1Context } from '@opencode-ai/plugin';
 import { createTempTracker } from './workspace';
 
 export function createRepoContext(directory: string, worktree = directory) {
@@ -17,8 +18,8 @@ export function createExecutionContext(
 ) {
   return {
     ...createRepoContext(directory, worktree),
-    ask: mock(async () => undefined),
-    metadata: mock(() => undefined),
+    ask: mock<V1Context['ask']>(async () => undefined),
+    metadata: mock<V1Context['metadata']>(() => undefined),
     abort: new AbortController().signal,
     sessionID: 'session-1',
     messageID: 'message-1',
