@@ -447,10 +447,11 @@ gnu(
 );
 
 gnu(
-  'content eviction refunds the displaced match and its context regardless of arrival order',
+  'content eviction refunds the displaced match and its context even with overlapping roots',
   async () => {
     const root = temps.createDir();
-    const better = 'README.md',
+    mkdirSync(path.join(root, 'client'));
+    const better = path.join('client', 'README.md'),
       worse = 'package.json';
     writeFileSync(path.join(root, better), 'needle\n');
     const run = (paths: string[], context: number) =>
@@ -460,7 +461,7 @@ gnu(
       'needle\nplain\nneedle\nplain\nplain\n',
     );
     const displaced = await run([worse, better], 2);
-    const ordered = await run([better, worse], 2);
+    const ordered = await run(['client', better, worse], 2);
     expect(displaced.files).toEqual(ordered.files);
     expect(displaced.files.map((file) => [file.file, file.matchCount])).toEqual(
       [
@@ -474,7 +475,7 @@ gnu(
     expect(displaced.truncated).toBe(ordered.truncated);
     writeFileSync(path.join(root, worse), 'needle\nneedle\n');
     const plain = await run([worse, better], 0);
-    const reverse = await run([better, worse], 0);
+    const reverse = await run([better, worse, 'client'], 0);
     expect(plain.files).toEqual(reverse.files);
     expect(plain.files[0].file).toBe(better);
     expect(plain.files[0].matches).toHaveLength(1);

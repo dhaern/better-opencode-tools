@@ -239,8 +239,9 @@ export async function consumeContentOutput(
     }
   };
 
-  const tryAdmitFile = (rawPath: Uint8Array): GrepFileMatch | null =>
-    admitFileBytes(files, admission, rawPath, input, true);
+  let previousFile: GrepFileMatch | null = null;
+  let previousLine = 0;
+  let duplicate = false;
 
   // GLOBAL retained-match budget with priority displacement: total retention
   // stays O(maxResults), and matches of worse-ranked files are dropped in
@@ -337,11 +338,14 @@ export async function consumeContentOutput(
       skippedLines += 1;
       return true;
     }
-    const file = tryAdmitFile(parsed.filePath);
-    if (!file) {
-      // Sorted mode: this path lost admission against better candidates.
-      return true;
-    }
+    const file = admitFileBytes(files, admission, parsed.filePath, input, true);
+    // GNU has no begin record. A repeated pathKey can even follow itself,
+    // in which case the line numbers (including context) restart.
+    if (file !== previousFile) duplicate = !!file?.matchCount;
+    else if (parsed.lineNumber <= previousLine) duplicate = true;
+    previousFile = file;
+    previousLine = parsed.lineNumber;
+    if (!file || duplicate) return true;
     const filePathKey = file.pathKey ?? file.absolutePath;
 
     if (withContext) {
