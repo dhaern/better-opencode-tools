@@ -5,13 +5,14 @@
   "description": "Monorepo for standalone Better OpenCode tool plugins.",
   "packageManager": "bun@1.4.5",
   "workspaces": [
+    "internal",
     "packages/*"
   ],
   "scripts": {
     "build": "sh ./scripts/run-workspaces.sh build",
     "test": "sh ./scripts/run-workspaces.sh test",
-    "typecheck": "sh ./scripts/run-workspaces.sh typecheck",
-    "check": "sh ./scripts/run-workspaces.sh check",
-    "format": "sh ./scripts/run-workspaces.sh format"
+    "typecheck": "bun run --cwd internal typecheck && sh ./scripts/run-workspaces.sh typecheck",
+    "check": "bun run --cwd internal check && sh ./scripts/run-workspaces.sh check",
+    "format": "bun run --cwd internal format && sh ./scripts/run-workspaces.sh format"
   }
 }

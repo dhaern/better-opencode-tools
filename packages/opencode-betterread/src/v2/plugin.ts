@@ -1,9 +1,9 @@
+import { adaptTool } from '@better-opencode/internal/host/adapter';
 import type { Plugin } from '@opencode/plugin';
 import type { PluginInput } from '@opencode-ai/plugin';
 import { READ_DESCRIPTION } from '../tools/read/constants';
 import { hostOutputLimits } from '../tools/read/limits';
 import { createReadTool } from '../tools/read/tool';
-import { adaptTool } from './adapter';
 
 export const setup: Plugin.Plugin['setup'] = async (ctx) => {
   const legacy = createReadTool({
