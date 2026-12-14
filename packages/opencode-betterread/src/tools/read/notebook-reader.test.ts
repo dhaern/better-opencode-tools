@@ -72,15 +72,36 @@ test('preserves whitespace and counts negative offsets in the rendered cells', a
 });
 
 test('budgets multibyte notebook lines and reports truncation only on visible lines', async () => {
-  const page = await read(notebook(`${'€'.repeat(4096)}\n`.repeat(60)));
+  const row = `${'€'.repeat(180)}\n`;
+  const json = JSON.stringify(notebook(row.repeat(1200)));
+  const exact =
+    json + ' '.repeat(MAX_PARSED_NOTEBOOK_BYTES - Buffer.byteLength(json));
+  expect(Buffer.byteLength(exact)).toBe(MAX_PARSED_NOTEBOOK_BYTES);
+  const page = await read(exact);
   expect(page).toMatchObject({
+    mode: 'parsed',
     truncatedByBytes: true,
     hasMore: true,
-    totalLines: 61,
+    totalLines: 1201,
   });
   expect(Buffer.byteLength(page.lines.join('\n'))).toBeLessThanOrEqual(
     MAX_OUTPUT_BYTES,
   );
+  const rendered = renderTextResult(page);
+  const last = Number(
+    Array.from(rendered.output.matchAll(/^(\d+): /gm)).at(-1)?.[1],
+  );
+  expect(last).toBeLessThan(page.endLine);
+  expect(rendered).toMatchObject({
+    endLine: last,
+    hasMore: true,
+    truncatedByBytes: true,
+  });
+  expect(rendered.output).toContain(`Use offset=${last + 1} to continue.`);
+  const remaining = MAX_OUTPUT_BYTES - Buffer.byteLength(rendered.output);
+  expect(remaining).toBeGreaterThanOrEqual(0);
+  expect(remaining).toBeLessThan(Buffer.byteLength(`${last + 1}: ${row}`));
+
   const long = await read(notebook('x'.repeat(5000)));
   expect(long.firstTruncatedLine).toBe(2);
   expect(long.lines[1]).toEndWith('…');
