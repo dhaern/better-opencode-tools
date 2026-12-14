@@ -286,6 +286,20 @@ gnu(
         after: [{ lineNumber: 3, text: 'after' }],
       });
     expect(result.warnings.join(' ')).not.toContain('unparsable');
+    const eof = await search(root, {
+      path: paths[0],
+      sort_by: 'none',
+      context: 2,
+      max_results: 1,
+    });
+    expect(eof).toMatchObject({
+      totalMatches: 1,
+      limitReached: true,
+      truncated: true,
+    });
+    expect(eof.files[0].matches[0].after).toEqual([
+      { lineNumber: 3, text: 'after' },
+    ]);
   },
 );
 

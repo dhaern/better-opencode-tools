@@ -191,7 +191,6 @@ export async function consumeContentOutput(
   const sorted = input.sortBy === 'path';
   const direction = input.sortOrder === 'desc' ? (-1 as const) : (1 as const);
   let skippedLines = 0;
-  let visibleMatches = 0;
   let limitReached = false;
   let beforeBuffer: GrepContextLine[] = [];
   let retainedBudget = input.maxResults;
@@ -202,7 +201,6 @@ export async function consumeContentOutput(
         // so the better-ordered replacement can retain its own matches:
         // retention must follow result priority, not arrival order.
         retainedBudget += evicted.matches.length;
-        visibleMatches -= evicted.matches.length;
       })
     : null;
 
@@ -265,7 +263,6 @@ export async function consumeContentOutput(
       }
       matchesCapped = true;
       worst.matchCount = Math.max(0, worst.matchCount - 1);
-      visibleMatches -= 1;
       // Rebuild the surviving match's trailing context from every known line
       // carried by the displaced match. A single popped line is insufficient
       // when the requested context spans several lines or contains gaps.
@@ -300,7 +297,6 @@ export async function consumeContentOutput(
       retainedBudget -= 1;
     }
     file.matches.push(match);
-    visibleMatches += 1;
     return true;
   };
 
@@ -395,7 +391,7 @@ export async function consumeContentOutput(
         lastMatchFilePath = filePathKey;
         beforeBuffer = [];
 
-        if (visibleMatches >= input.maxResults) {
+        if (retainedBudget === 0) {
           limitReached = true;
           if (input.afterContext <= 0 && !sorted) {
             stopForLimit();
@@ -450,7 +446,7 @@ export async function consumeContentOutput(
       before: [],
       after: [],
     });
-    if (visibleMatches >= input.maxResults && !sorted) {
+    if (retainedBudget === 0 && !sorted) {
       stopForLimit();
       return false;
     }

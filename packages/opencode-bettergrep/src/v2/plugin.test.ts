@@ -65,6 +65,21 @@ test('returns JSON-only metadata and grep summary without output or truncated', 
     search_truncated: false,
   });
   expect(result.metadata).not.toHaveProperty('truncated');
+  const limited = async (output_mode: 'files_with_matches' | 'count') => {
+    const { metadata } = await tool.execute(
+      { pattern: 'needle', output_mode, max_results: 1 },
+      toolCtx,
+    );
+    expect(metadata).toMatchObject({
+      backend: 'rg',
+      files: 1,
+      matches: 1,
+      limit_reached: true,
+      search_truncated: true,
+    });
+  };
+  await limited('files_with_matches');
+  await limited('count');
 });
 
 test('sends JSON-only progress metadata', async () => {
