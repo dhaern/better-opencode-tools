@@ -18,21 +18,11 @@ const INSTALL_LOCK_TIMEOUT_MS = 30_000;
 
 const INSTALL_LOCK_STALE_MS = 10 * 60_000;
 
-export function getRipgrepCacheDir(): string {
-  return cacheDir('grep');
-}
-
-export function getRipgrepMetadataPath(): string {
-  return metadataPath(getRipgrepCacheDir());
-}
-
-function getRipgrepInstallLockPath(): string {
-  return join(getRipgrepCacheDir(), '.ripgrep-install.lock');
-}
-
-export function getRipgrepBinaryName(): string {
-  return binaryName();
-}
+export const getRipgrepCacheDir = () => cacheDir('grep');
+export const getRipgrepMetadataPath = () => metadataPath(getRipgrepCacheDir());
+export const getRipgrepBinaryName: () => string = binaryName;
+const getRipgrepInstallLockPath = () =>
+  join(getRipgrepCacheDir(), '.ripgrep-install.lock');
 
 function installedBinaryCandidate(): string | null {
   if (existsSync(getRipgrepInstallLockPath())) return null;

@@ -9,3 +9,12 @@ export function sanitizeTitle(
     ? text
     : `${text.slice(0, Math.max(1, maxLength - 3))}...`;
 }
+
+export function fillPatternTitle(
+  output: { title?: unknown },
+  pattern: unknown,
+  format = sanitizeTitle,
+) {
+  if (typeof output.title === 'string' && output.title) return;
+  if (typeof pattern === 'string' && pattern) output.title = format(pattern);
+}

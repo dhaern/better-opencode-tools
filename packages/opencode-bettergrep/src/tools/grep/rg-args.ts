@@ -9,39 +9,14 @@ export function appendContextArgs(
     'afterContext' | 'beforeContext' | 'outputMode'
   >,
 ): void {
-  if (input.outputMode !== 'content') {
+  if (input.outputMode !== 'content') return;
+  const { beforeContext, afterContext } = input;
+  if (beforeContext === afterContext) {
+    if (beforeContext > 0) args.push('-C', String(beforeContext));
     return;
   }
-
-  if (input.beforeContext <= 0 && input.afterContext <= 0) {
-    return;
-  }
-
-  if (input.beforeContext === input.afterContext) {
-    args.push('-C', String(input.beforeContext));
-    return;
-  }
-
-  if (input.beforeContext > 0) {
-    args.push('-B', String(input.beforeContext));
-  }
-
-  if (input.afterContext > 0) {
-    args.push('-A', String(input.afterContext));
-  }
-}
-
-function appendFileTypeArgs(
-  args: string[],
-  input: Pick<NormalizedGrepInput, 'excludeFileTypes' | 'fileTypes'>,
-): void {
-  for (const fileType of input.fileTypes) {
-    args.push('--type', fileType);
-  }
-
-  for (const fileType of input.excludeFileTypes) {
-    args.push('--type-not', fileType);
-  }
+  if (beforeContext > 0) args.push('-B', String(beforeContext));
+  if (afterContext > 0) args.push('-A', String(afterContext));
 }
 
 export function planRgSearch(
@@ -66,51 +41,22 @@ export function planRgSearch(
     args.push(input.sortOrder === 'desc' ? '--sortr' : '--sort', 'path');
   }
 
-  if (input.sequentialReplay) {
-    args.push('-j1');
-  }
-
-  if (input.smartCase) {
-    args.push('--smart-case');
-  } else if (!input.caseSensitive) {
-    args.push('-i');
-  }
-
-  if (input.wordRegexp) {
-    args.push('-w');
-  }
-
+  if (input.sequentialReplay) args.push('-j1');
+  if (input.smartCase) args.push('--smart-case');
+  else if (!input.caseSensitive) args.push('-i');
+  if (input.wordRegexp) args.push('-w');
   appendContextArgs(args, input);
 
-  if (input.maxCountPerFile) {
+  if (input.maxCountPerFile)
     args.push('--max-count', String(input.maxCountPerFile));
-  }
-
-  if (input.fixedStrings) {
-    args.push('--fixed-strings');
-  }
-
-  if (input.invertMatch) {
-    args.push('--invert-match');
-  }
-
-  if (input.multiline) {
-    args.push('--multiline');
-  }
-
-  if (input.multilineDotall) {
-    args.push('--multiline-dotall');
-  }
-
-  if (input.pcre2) {
-    args.push('--pcre2');
-  }
-
-  appendFileTypeArgs(args, input);
-
-  if (input.maxFilesize) {
-    args.push('--max-filesize', input.maxFilesize);
-  }
+  if (input.fixedStrings) args.push('--fixed-strings');
+  if (input.invertMatch) args.push('--invert-match');
+  if (input.multiline) args.push('--multiline');
+  if (input.multilineDotall) args.push('--multiline-dotall');
+  if (input.pcre2) args.push('--pcre2');
+  for (const type of input.fileTypes) args.push('--type', type);
+  for (const type of input.excludeFileTypes) args.push('--type-not', type);
+  if (input.maxFilesize) args.push('--max-filesize', input.maxFilesize);
 
   // A positive --glob is an rg override: it beats ignore and hidden rules
   // for every path it matches, so a glob matching every path is omitted.
@@ -133,13 +79,8 @@ export function planRgSearch(
   // inside .git is still searched.
   args.push('--glob', '!.git/');
 
-  if (input.hidden) {
-    args.push('--hidden');
-  }
-
-  if (input.followSymlinks) {
-    args.push('--follow');
-  }
+  if (input.hidden) args.push('--hidden');
+  if (input.followSymlinks) args.push('--follow');
 
   args.push('--regexp', input.pattern);
   const targets = input.searchTargets ?? [input.searchPath];

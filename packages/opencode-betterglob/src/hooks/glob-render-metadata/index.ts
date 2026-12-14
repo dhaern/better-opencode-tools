@@ -1,4 +1,4 @@
-import { sanitizeTitle } from '@better-opencode/internal/host/title';
+import { fillPatternTitle } from '@better-opencode/internal/host/title';
 
 interface ToolExecuteAfterInput {
   tool: string;
@@ -89,13 +89,7 @@ export function createGlobRenderMetadataHook() {
           Boolean(metadata.truncated) || metadata.search_truncated === true;
       }
 
-      if (
-        (typeof output.title !== 'string' || output.title.length === 0) &&
-        typeof input.args?.pattern === 'string' &&
-        input.args.pattern.length > 0
-      ) {
-        output.title = sanitizeTitle(input.args.pattern);
-      }
+      fillPatternTitle(output, input.args?.pattern);
     },
   };
 }

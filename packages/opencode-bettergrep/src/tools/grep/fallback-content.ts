@@ -300,6 +300,22 @@ export async function consumeContentOutput(
     return true;
   };
 
+  // A discarded match may still fill the last retained match's trailing context.
+  const appendDiscardedMatch = (key: string, parsed: ParsedContentRecord) => {
+    if (
+      !lastRetainedMatch ||
+      key !== lastMatchFilePath ||
+      input.afterContext <= 0
+    )
+      return false;
+    appendTrailingContext(
+      lastRetainedMatch,
+      toContextLine(parsed),
+      input.afterContext,
+    );
+    return lastRetainedMatch.after.length < input.afterContext;
+  };
+
   const onRecord = (record: ContentRecord): boolean => {
     if (record === '--') {
       if (!withContext) {
@@ -340,24 +356,7 @@ export async function consumeContentOutput(
 
       if (parsed.isMatch) {
         if (limitReached && !sorted) {
-          // A discarded match can still serve as trailing context of the
-          // last retained match, matching ripgrep's adjacent-match output.
-          if (
-            input.afterContext > 0 &&
-            lastRetainedMatch &&
-            filePathKey === lastMatchFilePath
-          ) {
-            appendTrailingContext(
-              lastRetainedMatch,
-              toContextLine(parsed),
-              input.afterContext,
-            );
-            if (lastRetainedMatch.after.length >= input.afterContext) {
-              stopForLimit();
-              return false;
-            }
-            return true;
-          }
+          if (appendDiscardedMatch(filePathKey, parsed)) return true;
           stopForLimit();
           return false;
         }
@@ -373,21 +372,10 @@ export async function consumeContentOutput(
           after: [],
         };
 
-        const retained = appendBoundedMatch(file, match);
-        if (retained) {
+        if (appendBoundedMatch(file, match)) {
           lastRetainedMatch = match;
           lastRetainedMatchFilePath = filePathKey;
-        } else if (
-          input.afterContext > 0 &&
-          lastRetainedMatch &&
-          filePathKey === lastMatchFilePath
-        ) {
-          appendTrailingContext(
-            lastRetainedMatch,
-            toContextLine(parsed),
-            input.afterContext,
-          );
-        }
+        } else appendDiscardedMatch(filePathKey, parsed);
         lastMatchFilePath = filePathKey;
         beforeBuffer = [];
 
