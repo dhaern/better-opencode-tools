@@ -51,8 +51,9 @@ applies its own output truncation separately.
 The default limit is deliberately low, so a broad pattern does not flood the
 conversation with paths. Raise `limit` when you need more.
 
-Output is plain paths with the native tool's empty-result and timeout messages,
-so agents can use it as a drop-in replacement.
+If the search finishes with no matches, betterglob returns `No files found`.
+On timeout, it returns any paths collected so far followed by
+`Search timed out before completing.`
 
 ## 🛡️ How it handles processes
 
@@ -105,12 +106,12 @@ the [repository README](https://github.com/dhaern/better-opencode-tools#readme).
 - On Bun hosts on Linux and macOS, a working `node` executable must be on `PATH`.
 - The first managed ripgrep installation loads `proper-lockfile`, which patches
   some Node process and fs functions and signal listeners.
-- Ignore files such as `.gitignore` always apply to a pattern that matches
-  every path (`*`, `**`, `**/*`). Any other pattern is a ripgrep override, as in
-  OpenCode's native glob: it also returns the ignored or hidden files it names
-  (`*.log`, `.env*`), and `packages/**` also descends into ignored directories
-  below `packages/`, such as nested `node_modules`. To list an ignored
-  directory, pass it as `path`.
+- Ignore files such as `.gitignore` apply to patterns that match every path
+  (`*`, `**`, `**/*`). Other positive patterns override ripgrep's ignore and
+  hidden-file rules for matching paths. For example, `*.log` can return ignored
+  logs, and `.env*` can return `.env` even with `hidden: false`. The pattern
+  `packages/**` also descends into ignored directories below `packages/`, such
+  as nested `node_modules`. To list an ignored directory, pass it as `path`.
 - Symlink traversal is disabled. `follow_symlinks: true` is rejected, because an
   `rg --follow` process cannot be confined to the destinations authorized before
   it starts.

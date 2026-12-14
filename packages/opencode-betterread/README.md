@@ -3,9 +3,9 @@
 [![npm](https://img.shields.io/npm/v/opencode-betterread)](https://www.npmjs.com/package/opencode-betterread)
 [![License: MIT](https://img.shields.io/github/license/dhaern/better-opencode-tools)](https://github.com/dhaern/better-opencode-tools/blob/main/LICENSE)
 
-This plugin replaces OpenCode's `read` tool. It numbers lines, fits local text
-and directory listings into the configured output budget and tells the model
-where to continue.
+This plugin replaces OpenCode's `read` tool. It numbers lines and uses the
+configured output budget to page through local text and directory listings.
+Each partial page tells the model where to continue.
 
 It is part of [Better OpenCode Tools](https://github.com/dhaern/better-opencode-tools),
 next to `opencode-bettergrep` and `opencode-betterglob`.
@@ -99,9 +99,11 @@ On OpenCode v1, the budget comes from the `tool_output` block of your config:
 }
 ```
 
-Missing or invalid values fall back to 2,000 lines and 51,200 bytes. The budget
-covers the path and type framing, the continuation footer and any truncation
-note. Two fixed safety ceilings still apply: 262,144 characters and 524,288 bytes.
+Missing or invalid values fall back to 2,000 lines and 51,200 bytes. Betterread
+counts the path, type, continuation footer and truncation notes against the
+budget when they fit. If the framing and continuation alone exceed the budget,
+betterread keeps them, so the output can exceed a very small configured limit.
+Two fixed safety ceilings still apply: 262,144 characters and 524,288 bytes.
 Calling the exported `createReadTool` without per-instance limits uses the same
 2,000-line and 51,200-byte defaults.
 
@@ -133,8 +135,9 @@ provider and model.
 
 ## 🔐 Permissions and filesystem safety
 
-- For local paths the tool runs its own `read` and `external_directory` checks,
-  including symlink-aware paths and escaped permission patterns.
+- For local paths, betterread checks `read` and `external_directory` permissions
+  and follows symlinks to check their targets. It rejects paths such as
+  `README*.md` when a wildcard would make the permission cover other files.
 - File reads open one verified descriptor after the permission prompt, so a target
   that is swapped in the meantime is rejected and not read.
 - Special files such as FIFOs are rejected.
@@ -172,7 +175,8 @@ method, and the `grep` and `glob` results, are in the
 
 - Unlike the native reader, betterread does not load nested `AGENTS.md` files
   when you read a file in a subproject. The plugin API does not expose the
-  effective working directory or which instructions the host already supplied.
+  native instruction resolver or enough structured state to reproduce its
+  working-directory and deduplication rules.
 - The `skill://` version check only recognizes published releases. An older
   checkout reporting `local` or `unknown` may advertise virtual reads even
   though its reader lacks support.
