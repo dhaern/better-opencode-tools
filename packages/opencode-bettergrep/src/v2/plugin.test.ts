@@ -132,19 +132,26 @@ test('saves external directory permission at its project root', async () => {
   const dir = temp();
   const external = temp();
   mkdirSync(path.join(external, '.git'));
-  mkdirSync(path.join(external, 'nested'));
-  writeFileSync(path.join(external, 'nested', 'sample.txt'), 'needle\n');
+  const parentDir = path.join(external, 'nested');
+  mkdirSync(parentDir);
+  const paths = [
+    path.join(parentDir, 'sample.txt'),
+    path.join(parentDir, 'second.txt'),
+  ];
+  for (const file of paths) writeFileSync(file, 'needle\n');
   const { tool, asks, toolCtx } = await registered(dir);
-  await tool.execute(
-    { pattern: 'needle', path: path.join(external, 'nested') },
-    toolCtx,
-  );
-  expect(asks.find((ask) => ask.action === 'external_directory')).toMatchObject(
-    {
-      resources: [path.join(external, 'nested', '*').replaceAll('\\', '/')],
-      save: [path.join(external, '*').replaceAll('\\', '/')],
+  await tool.execute({ pattern: 'needle', paths }, toolCtx);
+  expect(asks.map((ask) => ask.action)).toEqual(['external_directory', 'grep']);
+  expect(asks[0]).toMatchObject({
+    resources: [path.join(parentDir, '*').replaceAll('\\', '/')],
+    save: [path.join(external, '*').replaceAll('\\', '/')],
+    metadata: {
+      filepath: paths[0],
+      parentDir,
+      kind: 'file',
+      targets: paths.map((filepath) => ({ filepath, parentDir, kind: 'file' })),
     },
-  );
+  });
 });
 
 test('preserves the exact permission rejection', async () => {
