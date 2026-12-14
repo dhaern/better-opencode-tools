@@ -1,6 +1,6 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync, watch } from 'node:fs';
+import { existsSync, readFileSync, WriteStream } from 'node:fs';
 import { join } from 'node:path';
 import { downloadArchive, findBinaryRecursive } from '../src/rg/archive';
 import { platformCandidates } from '../src/rg/release';
@@ -57,9 +57,18 @@ describe('ripgrep release and archive', () => {
     const maxBytes = 1024;
     const chunk = new Uint8Array(400);
     const firstWrite = Promise.withResolvers<void>();
-    const writes = watch(dir, () => {
-      if (statSync(file, { throwIfNoEntry: false })?.size === chunk.length)
-        firstWrite.resolve();
+    // Windows may defer file size notifications until the writer closes.
+    const write = WriteStream.prototype._write;
+    spyOn(WriteStream.prototype, '_write').mockImplementationOnce(function (
+      this: WriteStream,
+      data,
+      encoding,
+      done,
+    ) {
+      write.call(this, data, encoding, (error) => {
+        if (!error) firstWrite.resolve();
+        done(error);
+      });
     });
     const server = Bun.serve({
       hostname: '127.0.0.1',
@@ -117,7 +126,6 @@ describe('ripgrep release and archive', () => {
       );
       expect(existsSync(oversized)).toBe(false);
     } finally {
-      writes.close();
       server.stop(true);
     }
   });
