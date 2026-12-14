@@ -2,6 +2,7 @@ import { expect, jest, spyOn, test } from 'bun:test';
 import { once } from 'node:events';
 import {
   mkdirSync,
+  readdirSync,
   readFileSync,
   symlinkSync,
   watch,
@@ -180,13 +181,13 @@ posix.each(['cancel', 'timeout'] as const)(
   '%s retains a partial GNU match',
   async (cause) => {
     const root = temps.createDir();
-    const marker = path.join(root, 'ready');
     const watcher = watch(root);
     const ready = once(watcher, 'change');
     const controller = new AbortController();
     spyOn(cliProbe, 'ensureGnuGrep').mockResolvedValue(undefined);
     const kill = spyOn(process, 'kill');
-    const script = `process.stdout.write('sample\\x002:needle\\n', () => require('fs').writeFileSync(${JSON.stringify(marker)},String(process.pid)));setInterval(()=>{},1000)`;
+    // The creation event can arrive before the marker's contents are written.
+    const script = `process.stdout.write('sample\\x002:needle\\n', () => require('fs').mkdirSync(String(process.pid)));setInterval(()=>{},1000)`;
     jest.useFakeTimers();
     try {
       const pending = search(
@@ -201,7 +202,7 @@ posix.each(['cancel', 'timeout'] as const)(
       else controller.abort();
       const result = await pending;
       expect(kill).toHaveBeenCalledWith(
-        -Number(readFileSync(marker, 'utf8')),
+        -Number(readdirSync(root)[0]),
         'SIGTERM',
       );
       expect(result.totalMatches).toBe(1);
