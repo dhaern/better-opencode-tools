@@ -1,3 +1,6 @@
+import type { ResolvedGlobCli } from './resolver';
+import type { AutoClock } from './tool-deadline';
+
 export interface GlobToolInput {
   pattern: string;
   path?: string;
@@ -54,4 +57,5 @@ export interface GlobSearchResult {
 export type GlobRunner = (
   input: NormalizedGlobInput,
   signal: AbortSignal,
+  prepared?: { cli: ResolvedGlobCli; clock: AutoClock },
 ) => Promise<GlobSearchResult>;

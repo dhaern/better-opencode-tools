@@ -25,8 +25,6 @@ import {
   abortReason,
   RUNNER_ABORT_GRACE_MS,
   raceAbort,
-  TIMEOUT_ERROR_MESSAGE,
-  withHumanPause,
 } from './tool-deadline';
 import type { GlobRunner, GlobToolInput, NormalizedGlobInput } from './types';
 
@@ -66,20 +64,14 @@ export function createGlobTool(
                 permission: GLOB_TOOL_ID,
                 patterns: [raw.pattern],
                 always: ['*'],
-                metadata: {
-                  ...baseMetadata(raw, input),
-                },
+                metadata: baseMetadata(raw),
               }),
             ),
           ctx.abort,
         );
 
-        const clock = new AutoClock(scope.timeoutMs);
-        clock.start();
-        const phaseSignal = AbortSignal.any([
-          ctx.abort,
-          clock.controller.signal,
-        ]);
+        const clock = new AutoClock(scope.timeoutMs, ctx.abort);
+        const { signal } = clock;
 
         const preflight = {
           directory: scope.cwd,
@@ -87,14 +79,12 @@ export function createGlobTool(
           searchPath: scope.resolvedPath,
         };
         try {
-          await withHumanPause(clock, phaseSignal, () =>
-            askExternalDirectory(ctx, preflight),
-          );
+          await clock.permission(() => askExternalDirectory(ctx, preflight));
 
           stage = 'normalize';
           const normalizedInput = await raceAbort(
             () => normalizeGlobInputAsync(raw, ctx, pluginCtx, scope),
-            phaseSignal,
+            signal,
           );
           input = normalizedInput;
 
@@ -102,7 +92,7 @@ export function createGlobTool(
             normalizedInput.searchPath !== preflight.searchPath ||
             normalizedInput.worktree !== preflight.worktree
           ) {
-            await withHumanPause(clock, phaseSignal, () =>
+            await clock.permission(() =>
               askExternalDirectory(ctx, {
                 directory: normalizedInput.cwd,
                 worktree: normalizedInput.worktree,
@@ -111,66 +101,27 @@ export function createGlobTool(
             );
           }
 
-          const cli = await raceAbort(
-            () => Promise.resolve(resolveCli(phaseSignal)),
-            phaseSignal,
-          );
+          const cli = await raceAbort(() => resolveCli(signal), signal);
           if (cli.source === 'missing-rg') {
-            await withHumanPause(clock, phaseSignal, () =>
-              askRipgrepAutoInstall(ctx),
-            );
+            await clock.permission(() => askRipgrepAutoInstall(ctx));
             // Authorization travels with the execution: the resolver refuses
             // to auto-install unless this flag was set after the permission.
-            input = { ...normalizedInput, allowAutoInstall: true };
+            normalizedInput.allowAutoInstall = true;
           }
 
-          const executionInput = input;
-          // Preparation consumed the clock's budget. Pause it before entering
-          // the runner: the runner owns the search deadline, and its bounded
-          // cleanup phase must not be mistaken for additional automatic work.
-          clock.pause();
-          if (clock.controller.signal.aborted) {
-            throw abortReason(clock.controller.signal);
-          }
-          const executionRemaining = clock.remainingMs();
-          if (executionRemaining <= 0) {
-            throw new Error(TIMEOUT_ERROR_MESSAGE);
-          }
-          const executionClock = new AutoClock(executionRemaining);
-          executionClock.start();
-          const executionSignal = AbortSignal.any([
-            ctx.abort,
-            executionClock.controller.signal,
-          ]);
-
-          try {
-            stage = 'execution';
-            // The runner's deadline covers its async resolver and rg process;
-            // cap it by the remaining automatic budget. runWithDeadline then
-            // waits long enough to receive the runner's bounded cleanup result.
-            const result = await raceSignal(
-              () =>
-                run(
-                  {
-                    ...executionInput,
-                    timeoutMs: Math.max(1, Math.floor(executionRemaining)),
-                  },
-                  executionSignal,
-                ),
-              executionSignal,
-              { graceMs: RUNNER_ABORT_GRACE_MS, reason: abortReason },
-            );
-            const output = formatGlobResult(executionInput, result);
-            const metadata = resultMetadata(raw, executionInput, result);
-
-            await emit(ctx, title(raw, executionInput), metadata);
-
-            // Structured return: the host adapter preserves metadata attached
-            // here instead of overwriting it with an empty object.
-            return { title: title(raw, executionInput), output, metadata };
-          } finally {
-            executionClock.dispose();
-          }
+          const timeoutMs = Math.max(1, Math.floor(clock.remainingMs()));
+          stage = 'execution';
+          const result = await raceSignal(
+            () =>
+              run({ ...normalizedInput, timeoutMs }, signal, { cli, clock }),
+            signal,
+            { graceMs: RUNNER_ABORT_GRACE_MS, reason: abortReason },
+          );
+          const output = formatGlobResult(input, result);
+          const metadata = resultMetadata(raw, input, result);
+          const name = title(raw, input);
+          await emit(ctx, name, metadata);
+          return { title: name, output, metadata };
         } finally {
           clock.dispose();
         }

@@ -11,12 +11,17 @@ import { validatedStamps } from '../../utils/stamped-probe';
 import { RG_BINARY } from './constants';
 import { installLatestStableRipgrep } from './downloader';
 import { fileStamp } from './install-io';
-import { getInstalledRipgrepPathAsync, probeRipgrepVersion } from './rg-cache';
+import {
+  cacheStamp,
+  getInstalledRipgrepAsync,
+  probeRipgrepVersion,
+} from './rg-cache';
 
 export interface ResolvedGlobCli {
   path: string;
   backend: 'rg';
   source: 'system-rg' | 'managed-rg' | 'missing-rg';
+  stamp?: string;
 }
 
 interface GlobResolverDependencies {
@@ -99,28 +104,34 @@ export async function resolveGlobCliAsync(
   const stamp =
     system && deps === DEFAULT_DEPS ? await fileStamp(system) : undefined;
   const key = stamp && `system:${system}:${stamp}`;
-  if (system && key && validatedStamps.has(key)) {
-    if (signal?.aborted) throw new AbortWaitError();
-    return { path: system, backend: 'rg', source: 'system-rg' };
-  }
-
+  if (signal?.aborted) throw new AbortWaitError();
   // Validation and installation run supervised; a validated search does not.
-  await race(
-    (deps.ensureSupervisorRuntimeAsync ?? ensureSupervisorRuntime)(signal),
-    signal,
-  );
-  if (system && (await race(validate(system, signal), signal))) {
-    if (key && stamp === (await fileStamp(system))) {
+  const cached = key && validatedStamps.has(key);
+  if (!cached) {
+    await race(
+      (deps.ensureSupervisorRuntimeAsync ?? ensureSupervisorRuntime)(signal),
+      signal,
+    );
+  }
+  if (system && (cached || (await race(validate(system, signal), signal)))) {
+    const cli: ResolvedGlobCli = {
+      path: system,
+      backend: 'rg',
+      source: 'system-rg',
+    };
+    if (key && (cached || stamp === (await fileStamp(system)))) {
       validatedStamps.add(key);
+      cli.stamp = stamp;
     }
-    return { path: system, backend: 'rg', source: 'system-rg' };
+    return cli;
   }
 
-  const installed = deps.getInstalledRipgrepPathAsync
-    ? await race(deps.getInstalledRipgrepPathAsync(signal), signal)
-    : await getInstalledRipgrepPathAsync(signal);
-  if (installed) {
-    return { path: installed, backend: 'rg', source: 'managed-rg' };
+  if (deps.getInstalledRipgrepPathAsync) {
+    const path = await race(deps.getInstalledRipgrepPathAsync(signal), signal);
+    if (path) return { path, backend: 'rg', source: 'managed-rg' };
+  } else {
+    const installed = await getInstalledRipgrepAsync(signal);
+    if (installed) return { ...installed, backend: 'rg', source: 'managed-rg' };
   }
 
   return { path: RG_BINARY, backend: 'rg', source: 'missing-rg' };
@@ -182,12 +193,21 @@ async function installWithDiagnostics(
 export async function resolveGlobCliWithAutoInstall(
   deps: GlobResolverDependencies = DEFAULT_DEPS,
   signal?: AbortSignal,
-  options: { allowAutoInstall?: boolean } = {},
+  options: { allowAutoInstall?: boolean; candidate?: ResolvedGlobCli } = {},
 ): Promise<ResolvedGlobCli> {
   if (signal?.aborted) {
     throw new AbortWaitError();
   }
 
+  const cli = options.candidate;
+  if (cli?.stamp && cli.source !== 'missing-rg') {
+    const stamp =
+      cli.source === 'system-rg'
+        ? await fileStamp(cli.path)
+        : await cacheStamp(cli.path);
+    if (signal?.aborted) throw new AbortWaitError();
+    if (stamp === cli.stamp) return cli;
+  }
   const current = await resolveGlobCliAsync(deps, signal);
   if (current.source !== 'missing-rg') return current;
 

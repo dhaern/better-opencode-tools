@@ -1,8 +1,7 @@
 import { describe, expect, jest, spyOn, test } from 'bun:test';
 import { PassThrough } from 'node:stream';
-import { watchStderr } from '../tools/glob/runner-output';
 import { AbortWaitError, raceSignal } from './abort';
-import { capText } from './process-output';
+import { capText, watchCappedStream } from './process-output';
 
 describe('abort race', () => {
   test('returns a value without leaving a listener', async () => {
@@ -95,7 +94,7 @@ describe('abort race', () => {
 
   test('an exact 8192-byte stream is not truncated until more bytes arrive', async () => {
     const stream = new PassThrough();
-    const stderr = watchStderr(stream);
+    const stderr = watchCappedStream(stream, 'stderr');
     stream.emit('data', Buffer.alloc(8192, 120));
     expect(stderr.read()).toBe('x'.repeat(8192));
     stream.emit('data', Buffer.from('y'));

@@ -36,6 +36,26 @@ export function destroyReader(stream: ChildProcess['stdout']): void {
   stream.destroy();
 }
 
+// Keep an error guard through close: destroying a pipe can fail asynchronously.
+export function watchReader(
+  stream: ChildProcess['stdout'],
+  onData: (chunk: Buffer | string) => void,
+): () => void {
+  if (!stream || stream.closed) return () => {};
+  const ignore = () => undefined;
+  const detach = () => stream.removeListener('data', onData);
+  stream.on('error', ignore);
+  stream.once('close', () => {
+    detach();
+    stream.removeListener('error', ignore);
+  });
+  stream.on('data', onData);
+  return () => {
+    detach();
+    if (!stream.destroyed) stream.destroy();
+  };
+}
+
 export function watchCappedStream(
   stream: ChildProcess['stdout'],
   label: 'stdout' | 'stderr',
@@ -43,9 +63,7 @@ export function watchCappedStream(
   const chunks: Buffer[] = [];
   let retained = 0;
   let truncated = false;
-  let settled = false;
-  const read = () => capText(chunks, truncated, label);
-  const onData = (value: Buffer | string) => {
+  const stop = watchReader(stream, (value) => {
     const chunk = typeof value === 'string' ? Buffer.from(value) : value;
     if (retained >= DIAGNOSTIC_CAP_BYTES) {
       truncated = true;
@@ -55,33 +73,8 @@ export function watchCappedStream(
     chunks.push(chunk.subarray(0, room));
     retained += Math.min(room, chunk.length);
     if (chunk.length > room) truncated = true;
-  };
-  const onEnd = () => settle();
-  const settle = (error?: unknown) => {
-    if (settled) return;
-    settled = true;
-    stream?.removeListener('data', onData);
-    stream?.removeListener('end', onEnd);
-    stream?.removeListener('close', onEnd);
-    stream?.removeListener('error', settle);
-    if (error !== undefined && stream) {
-      const ignore = () => undefined;
-      stream.on('error', ignore);
-      stream.once('close', () => stream.removeListener('error', ignore));
-    }
-  };
-  stream?.on('data', onData);
-  stream?.once('end', onEnd);
-  stream?.once('close', onEnd);
-  stream?.on('error', settle);
-  if (!stream?.readable) settle();
-  return {
-    read,
-    stop: () => {
-      stream?.removeListener('data', onData);
-      destroyReader(stream);
-    },
-  };
+  });
+  return { read: () => capText(chunks, truncated, label), stop };
 }
 
 export interface ProcessOptions {
