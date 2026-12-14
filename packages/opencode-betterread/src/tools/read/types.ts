@@ -22,7 +22,6 @@ export type TextReadResult = {
   endLine: number;
   totalLines?: number;
   truncatedByBytes: boolean;
-  truncatedByLineLength: boolean;
   firstTruncatedLine?: number;
   hasMore: boolean;
 };

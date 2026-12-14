@@ -23,7 +23,6 @@ const text = (
   totalLines: undefined,
   hasMore: true,
   truncatedByBytes: true,
-  truncatedByLineLength: firstTruncatedLine !== undefined,
   firstTruncatedLine,
 });
 

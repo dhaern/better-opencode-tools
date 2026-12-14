@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createTempTracker } from '@better-opencode/internal/test/workspace';
 import { MAX_OUTPUT_BYTES, MAX_PARSED_NOTEBOOK_BYTES } from './constants';
 import { renderTextResult } from './formatter';
-import { readNotebook, shouldParseNotebook } from './notebook-reader';
+import { readNotebook } from './notebook-reader';
 
 const { createDir } = createTempTracker();
 async function read(contents: unknown, offset = 1, limit = 4096) {
@@ -31,8 +31,6 @@ const notebook = (source: string | string[]) => ({
 });
 
 test('parses over a million lines just below the byte gate', async () => {
-  expect(shouldParseNotebook(MAX_PARSED_NOTEBOOK_BYTES)).toBe(true);
-  expect(shouldParseNotebook(MAX_PARSED_NOTEBOOK_BYTES + 1)).toBe(false);
   const raw = `${JSON.stringify(notebook('\n'.repeat(1_048_553)))} `;
   expect(Buffer.byteLength(raw)).toBe(MAX_PARSED_NOTEBOOK_BYTES - 1);
   expect(await read(raw, 1, 2)).toMatchObject({
@@ -40,6 +38,7 @@ test('parses over a million lines just below the byte gate', async () => {
     totalLines: 1_048_554,
     lines: ['# Cell 1 (code)', ''],
   });
+  expect((await read(`${raw}  `, 1, 1)).mode).toBe('raw-fallback');
   expect(await read({ cells: [] })).toMatchObject({
     mode: 'parsed',
     totalLines: 0,
@@ -148,6 +147,6 @@ test('streams oversized notebooks and resolves negative offsets on physical line
     mode: 'raw-fallback',
     startLine: 2,
     totalLines: 2,
-    truncatedByLineLength: true,
+    firstTruncatedLine: 2,
   });
 });

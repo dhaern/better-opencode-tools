@@ -126,7 +126,6 @@ export function lineWindow(
         endLine,
         totalLines,
         truncatedByBytes,
-        truncatedByLineLength: firstTruncatedLine !== undefined,
         firstTruncatedLine,
         hasMore:
           truncatedByBytes || totalLines === undefined || endLine < totalLines,

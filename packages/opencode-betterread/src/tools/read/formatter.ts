@@ -114,11 +114,9 @@ export function renderTextResult(
   result: TextReadResult | NotebookReadResult,
   outputLimits: ReadOutputLimits = LEGACY_OUTPUT_LIMITS,
 ): RenderedTextResult {
-  const { startLine, totalLines } = result;
-  const truncatedLineShown = (count: number): boolean =>
-    result.firstTruncatedLine === undefined
-      ? result.truncatedByLineLength
-      : count > 0 && result.firstTruncatedLine < startLine + count;
+  const { startLine, totalLines, firstTruncatedLine } = result;
+  const truncatedLineShown = (count: number) =>
+    firstTruncatedLine !== undefined && firstTruncatedLine < startLine + count;
   const { output, visible, capped } = renderPage(
     result.path,
     result.kind === 'notebook' ? 'notebook' : 'file',

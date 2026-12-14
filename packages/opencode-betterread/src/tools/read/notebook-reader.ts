@@ -24,10 +24,6 @@ function isNotebookCell(cell: unknown): cell is NotebookCell {
   return typeof type === 'string' && type.length > 0 && !/[\r\n]/.test(type);
 }
 
-export function shouldParseNotebook(sizeBytes: number): boolean {
-  return sizeBytes <= MAX_PARSED_NOTEBOOK_BYTES;
-}
-
 function notebookLines(raw: string): string[] {
   const cells = (JSON.parse(raw) as { cells?: unknown } | null)?.cells;
   // Valid JSON that is not a notebook falls back to the raw reader instead of
@@ -59,7 +55,7 @@ export async function readNotebook(
   outputLimits: ReadOutputLimits = LEGACY_OUTPUT_LIMITS,
 ): Promise<Omit<NotebookReadResult, 'path'>> {
   signal?.throwIfAborted();
-  if (shouldParseNotebook(size)) {
+  if (size <= MAX_PARSED_NOTEBOOK_BYTES) {
     try {
       const raw = await readBoundedBytes(
         handle,

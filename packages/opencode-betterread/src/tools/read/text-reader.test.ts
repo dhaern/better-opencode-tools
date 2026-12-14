@@ -120,7 +120,7 @@ test('streams a deep window without duplicating records or decoding a giant suff
   );
   expect(giant.lines).toEqual([`${'x'.repeat(MAX_LINE_LENGTH)}…`]);
   expect(giant).toMatchObject({
-    truncatedByLineLength: true,
+    firstTruncatedLine: 1,
     truncatedByBytes: false,
     hasMore: true,
     totalLines: undefined,
@@ -156,7 +156,7 @@ test('keeps line breaks and UTF-8 sequences split across short reads', async () 
       `${'€'.repeat(MAX_LINE_LENGTH)}…`,
       'tail',
     ]);
-    expect(all).toMatchObject({ totalLines: 5, truncatedByLineLength: true });
+    expect(all).toMatchObject({ totalLines: 5, firstTruncatedLine: 4 });
     const page = await readTextWindow(handle, 2, 2, { size });
     expect(page).toMatchObject({
       lines: ['b😀', ''],
