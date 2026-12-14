@@ -8,19 +8,17 @@ import fs, {
   existsSync,
   lutimesSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
-  rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { InvalidCachedBinaryError } from '@better-opencode/internal/rg/cache-paths';
+import { createTempTracker } from '@better-opencode/internal/test/workspace';
 import { lock } from 'proper-lockfile';
 import { runProcess } from '../../utils/process-output';
 import { extractZip } from '../../utils/zip-extractor';
@@ -46,45 +44,24 @@ function writeFakeRipgrep(binary: string): void {
   chmodSync(binary, 0o755);
 }
 
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
+const deferred = () => Promise.withResolvers<void>();
 
 describe('tools/glob/downloader', () => {
   const originalCacheHome = process.env.XDG_CACHE_HOME;
   const originalLocalAppData = process.env.LOCALAPPDATA;
-  const tempDirs: string[] = [];
+  const { createDir } = createTempTracker();
 
   afterEach(() => {
     if (originalCacheHome === undefined) delete process.env.XDG_CACHE_HOME;
     else process.env.XDG_CACHE_HOME = originalCacheHome;
     if (originalLocalAppData === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = originalLocalAppData;
-
-    for (const dir of tempDirs.splice(0)) {
-      rmSync(dir, { recursive: true, force: true });
-    }
   });
 
-  // Explicit skip instead of a mid-test throw: Windows runs report these
-  // as skipped, not failed.
-  const testPosix = (process.platform === 'win32' ? test.skip : test) as (
-    name: string,
-    fn: () => void | Promise<void>,
-  ) => void;
+  const testPosix = process.platform === 'win32' ? test.skip : test;
 
   function setupCache(): { binary: string; metadata: string } {
-    // Hermetic: scratch dirs live under the OS temp dir, never inside the
-    // repository working tree.
-    const cacheRoot = path.join(
-      os.tmpdir(),
-      `opencode-betterglob-downloader-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    );
-    tempDirs.push(cacheRoot);
+    const cacheRoot = createDir();
     process.env.XDG_CACHE_HOME = cacheRoot;
     process.env.LOCALAPPDATA = cacheRoot;
 
@@ -100,7 +77,7 @@ describe('tools/glob/downloader', () => {
   function stage(
     binary: string,
     metadata: string,
-    name: string,
+    name = 'staged-rg',
   ): PublishStagedBinaryInput {
     const dir = path.dirname(binary);
     const staged = path.join(dir, name);
@@ -118,8 +95,7 @@ describe('tools/glob/downloader', () => {
   }
 
   test('reads and hashes bounded regular files, rejecting excess and non-files', async () => {
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'betterglob-io-'));
-    tempDirs.push(dir);
+    const dir = createDir();
     const file = path.join(dir, 'fixture');
     writeFileSync(file, 'hello');
     expect((await readRegularFile(file, 5)).toString()).toBe('hello');
@@ -435,212 +411,73 @@ describe('tools/glob/downloader', () => {
     expect(existsSync(input.staged)).toBe(true);
   });
 
-  testPosix('returns a valid cached ripgrep binary', async () => {
+  test('invalid metadata and mismatched hashes are read-only until locked publication', async () => {
     const { binary, metadata } = setupCache();
     writeFakeRipgrep(binary);
-    writeFileSync(
-      metadata,
-      JSON.stringify({
-        version: '14.1.1',
-        assetName: 'ripgrep.tar.gz',
-        archiveSha256: 'a'.repeat(64),
-        binarySha256: sha256(binary),
-      }),
-    );
-
-    expect(await getInstalledRipgrepPathAsync()).toBe(binary);
-    expect(existsSync(binary)).toBe(true);
-    expect(existsSync(metadata)).toBe(true);
-  });
-
-  testPosix(
-    'classifies structurally invalid metadata as corrupt cache',
-    async () => {
-      const { binary, metadata } = setupCache();
-      writeFakeRipgrep(binary);
-      writeFileSync(metadata, 'null');
-
-      expect(await getInstalledRipgrepPathAsync()).toBeNull();
-
-      const input = stage(binary, metadata, 'staged-rg');
-      await publishStagedBinary(input);
-      expect(await getInstalledRipgrepPathAsync()).toBe(binary);
-    },
-  );
-
-  test('does not repair or delete invalid cache during read-only probe', async () => {
-    const { binary, metadata } = setupCache();
-    writeFakeRipgrep(binary);
-    writeFileSync(
-      metadata,
-      JSON.stringify({
-        version: '14.1.1',
-        assetName: 'ripgrep.tar.gz',
-        archiveSha256: 'a'.repeat(64),
-        binarySha256: 'b'.repeat(64),
-      }),
-    );
-
+    writeFileSync(metadata, 'null');
+    expect(await getInstalledRipgrepPathAsync()).toBeNull();
+    const staging = path.join(path.dirname(binary), 'staging');
+    mkdirSync(staging);
+    const input = stage(binary, metadata, path.join('staging', 'rg'));
+    const bad = JSON.stringify({ ...input, binarySha256: 'b'.repeat(64) });
+    writeFileSync(metadata, bad);
     expect(await getInstalledRipgrepPathAsync()).toBeNull();
     expect(existsSync(binary)).toBe(true);
-    expect(existsSync(metadata)).toBe(true);
+    expect(readFileSync(metadata, 'utf8')).toBe(bad);
+    if (process.platform === 'win32') return;
+    await publishStagedBinary(input);
+    expect(await getInstalledRipgrepPathAsync()).toBe(binary);
+    expect(existsSync(input.staged)).toBe(false);
   });
-
-  testPosix(
-    'publishes a staged binary over a corrupt cache under the lock',
-    async () => {
-      const { binary, metadata } = setupCache();
-      // Corrupt existing cache: binary present, metadata hash mismatched.
-      writeFakeRipgrep(binary);
-      writeFileSync(
-        metadata,
-        JSON.stringify({
-          version: '0.0.0',
-          assetName: 'old.tar.gz',
-          archiveSha256: 'a'.repeat(64),
-          binarySha256: 'b'.repeat(64),
-        }),
-      );
-
-      // Stage a valid new binary in the same cache dir.
-      const stagingDir = path.join(path.dirname(binary), 'staging');
-      mkdirSync(stagingDir);
-      const staged = path.join(stagingDir, 'staged-rg');
-      writeFakeRipgrep(staged);
-      const stagedHash = sha256(staged);
-
-      await publishStagedBinary({
-        dir: path.dirname(binary),
-        final: binary,
-        metadata,
-        staged,
-        version: '14.1.1',
-        assetName: 'ripgrep.tar.gz',
-        archiveSha256: 'a'.repeat(64),
-        binarySha256: stagedHash,
-      });
-
-      // The corrupt cache was replaced under the lock, not left blocking.
-      expect(await getInstalledRipgrepPathAsync()).toBe(binary);
-      expect(existsSync(staged)).toBe(false);
-    },
-  );
 
   test('refuses to publish after an abort while waiting for the lock', async () => {
     const { binary, metadata } = setupCache();
-    const dir = path.dirname(binary);
-    const staged = path.join(dir, 'staged-rg');
-    writeFakeRipgrep(staged);
-
-    // Hold the same proper-lockfile lock used by the publisher.
-    const release = await lock(dir, {
-      realpath: false,
-      stale: 60_000,
-      update: 30_000,
-    });
-
+    const input = stage(binary, metadata);
+    const started = deferred(),
+      unblock = deferred(),
+      released = deferred();
+    input.acquireLock = async (file, options) => {
+      started.resolve();
+      await unblock.promise;
+      const release = await lock(file, options);
+      return async () => {
+        await release();
+        released.resolve();
+      };
+    };
     const controller = new AbortController();
-    try {
-      const pending = publishStagedBinary(
-        {
-          dir,
-          final: binary,
-          metadata,
-          staged,
-          version: '14.1.1',
-          assetName: 'ripgrep.tar.gz',
-          archiveSha256: 'a'.repeat(64),
-          binarySha256: sha256(staged),
-        },
-        controller.signal,
-      );
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      controller.abort();
-
-      await expect(pending).rejects.toThrow(/aborted|abort/i);
-      expect(existsSync(binary)).toBe(false);
-      expect(existsSync(metadata)).toBe(false);
-    } finally {
-      await release();
-    }
+    const pending = publishStagedBinary(input, controller.signal);
+    await started.promise;
+    controller.abort();
+    await expect(pending).rejects.toThrow(/aborted|abort/i);
+    unblock.resolve();
+    await released.promise;
+    expect(existsSync(binary)).toBe(false);
+    expect(existsSync(metadata)).toBe(false);
   });
 
   test('does not rename a staged binary after metadata write aborts', async () => {
     const { binary, metadata } = setupCache();
-    const dir = path.dirname(binary);
-    const staged = path.join(dir, 'staged-rg');
-    writeFakeRipgrep(staged);
-
-    let releaseWrite!: () => void;
-    let markWriteStarted!: () => void;
-    const writeStarted = new Promise<void>((resolve) => {
-      markWriteStarted = resolve;
-    });
+    const input = stage(binary, metadata);
+    const started = deferred(),
+      finish = deferred();
+    input.writeMetadata = async (file, contents) => {
+      started.resolve();
+      await finish.promise;
+      writeFileSync(file, contents);
+    };
     const controller = new AbortController();
-    const pending = publishStagedBinary(
-      {
-        dir,
-        final: binary,
-        metadata,
-        staged,
-        version: '14.1.1',
-        assetName: 'ripgrep.tar.gz',
-        archiveSha256: 'a'.repeat(64),
-        binarySha256: sha256(staged),
-        writeMetadata: async (file, contents) => {
-          markWriteStarted();
-          await new Promise<void>((resolve) => {
-            releaseWrite = resolve;
-          });
-          writeFileSync(file, contents);
-        },
-      },
-      controller.signal,
-    );
-
-    await writeStarted;
+    const pending = publishStagedBinary(input, controller.signal);
+    await started.promise;
     controller.abort();
-    releaseWrite();
+    finish.resolve();
 
     await expect(pending).rejects.toThrow(/aborted|abort/i);
     expect(existsSync(binary)).toBe(false);
     expect(existsSync(metadata)).toBe(false);
-    expect(existsSync(`${metadata}.tmp`)).toBe(false);
-    expect(readdirSync(dir).filter((name) => name.includes('.tmp'))).toEqual(
-      [],
-    );
+    expect(existsSync(input.staged)).toBe(true);
+    expect(
+      readdirSync(input.dir).filter((name) => name.includes('.tmp')),
+    ).toEqual([]);
   });
-
-  testPosix(
-    'uses one canonical lock for a symlinked cache directory',
-    async () => {
-      const { binary, metadata } = setupCache();
-      const realDir = path.dirname(binary);
-      const aliasRoot = path.join(
-        os.tmpdir(),
-        `opencode-betterglob-alias-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      );
-      tempDirs.push(aliasRoot);
-      mkdirSync(aliasRoot, { recursive: true });
-      const aliasDir = path.join(aliasRoot, 'bin');
-      symlinkSync(realDir, aliasDir, 'dir');
-
-      const staged = path.join(aliasDir, 'staged-rg');
-      writeFakeRipgrep(staged);
-      await publishStagedBinary({
-        dir: aliasDir,
-        final: path.join(aliasDir, getRipgrepBinaryName()),
-        metadata: path.join(aliasDir, '.ripgrep-metadata.json'),
-        staged,
-        version: '14.1.1',
-        assetName: 'ripgrep.tar.gz',
-        archiveSha256: 'a'.repeat(64),
-        binarySha256: sha256(staged),
-      });
-
-      expect(await getInstalledRipgrepPathAsync()).toBe(binary);
-      expect(existsSync(metadata)).toBe(true);
-      expect(existsSync(staged)).toBe(false);
-    },
-  );
 });

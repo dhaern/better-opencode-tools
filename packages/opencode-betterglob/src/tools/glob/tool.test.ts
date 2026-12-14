@@ -1,684 +1,273 @@
-/// <reference types="bun-types" />
-
-import { afterEach, describe, expect, jest, mock, test } from 'bun:test';
+import { afterEach, expect, jest, mock, spyOn, test } from 'bun:test';
 import { symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { resolveOpenCodeEffect } from '@better-opencode/internal/host/effects';
+import type { PluginInput } from '@opencode-ai/plugin';
 import { Effect } from 'effect';
 import { DEFAULT_GLOB_LIMIT, DEFAULT_GLOB_TIMEOUT_MS } from './constants';
 import { MAX_TIMEOUT_MS } from './normalize';
 import { getRipgrepCacheDir } from './rg-cache';
-import {
-  createExecutionContext,
-  createTempTracker,
-  within,
-} from './test-helpers';
+import { createExecutionContext, createTempTracker } from './test-helpers';
 import { createGlobTool } from './tool';
 import { permissionPath } from './tool-adapter';
 import type { GlobRunner, GlobSearchResult } from './types';
 
-describe('tools/glob/tool', () => {
-  afterEach(() => jest.useRealTimers());
-  const temps = createTempTracker();
-  const resolveSystem = () => ({
-    path: 'rg',
-    backend: 'rg' as const,
-    source: 'system-rg' as const,
-  });
+const temps = createTempTracker();
+const system = { path: 'rg', backend: 'rg', source: 'system-rg' } as const;
+const args = { pattern: '*.ts', path: 'src' };
+afterEach(() => jest.useRealTimers());
 
-  function getAskInput(
-    ctx: ReturnType<typeof createExecutionContext>,
-    index = 0,
-  ) {
-    const call = ctx.ask.mock.calls[index] as unknown as
-      | [
-          {
-            permission: string;
-            patterns: string[];
-            always: string[];
-            metadata: Record<string, unknown>;
-          },
-        ]
-      | undefined;
+function result(cwd: string): GlobSearchResult {
+  return {
+    files: [path.join(cwd, 'a.ts')],
+    count: 1,
+    backend: 'rg',
+    truncated: false,
+    incomplete: false,
+    timedOut: false,
+    cancelled: false,
+    exitCode: 0,
+    cwd,
+    stderr: '',
+  };
+}
+function setup(
+  options: Parameters<typeof createGlobTool>[1] = {},
+  worktree?: string,
+) {
+  const dir = temps.createRepo();
+  const ctx = createExecutionContext(dir, worktree);
+  const run = mock<GlobRunner>(
+    options.run ?? (async (input) => result(input.searchPath)),
+  );
+  const tool = createGlobTool(
+    { directory: dir, worktree: ctx.worktree } as PluginInput,
+    { run, resolveCli: options.resolveCli ?? (() => system) },
+  );
+  return { tool, dir, run, ctx };
+}
 
-    if (!call) throw new Error('ask was not called');
-    return call[0];
-  }
-
-  function getMetadataInput(ctx: ReturnType<typeof createExecutionContext>) {
-    const call = ctx.metadata.mock.calls[0] as unknown as
-      | [
-          {
-            title: string;
-            metadata: Record<string, unknown>;
-          },
-        ]
-      | undefined;
-
-    if (!call) throw new Error('metadata was not called');
-    return call[0];
-  }
-
-  test('asks permission, runs rg, returns output text, and emits metadata', async () => {
-    const repoDir = temps.createRepo();
-    const run: GlobRunner = mock(async (input) => {
-      expect(input.searchPath).toBe(path.join(repoDir, 'src'));
-      return {
-        files: [path.join(repoDir, 'src', 'a.ts')],
-        count: 1,
-        backend: 'rg' as const,
-        truncated: false,
-        incomplete: false,
-        timedOut: false,
-        cancelled: false,
-        exitCode: 0,
-        command: ['rg', '--files'],
-        cwd: input.searchPath,
-        stderr: '',
-      };
-    });
-    const glob = createGlobTool(
-      { directory: repoDir, worktree: repoDir, client: {} } as any,
-      { run, resolveCli: resolveSystem },
-    );
-    const ctx = createExecutionContext(repoDir);
-
-    const result = await glob.execute(
-      { pattern: '*.ts', path: 'src' },
-      ctx as any,
-    );
-
-    expect(result).toEqual({
-      title: '*.ts',
-      output: path.join(repoDir, 'src', 'a.ts'),
-      metadata: expect.objectContaining({ count: 1, truncated: false }),
-    });
-    expect(ctx.ask).toHaveBeenCalledTimes(1);
-    expect(ctx.metadata).toHaveBeenCalledTimes(1);
-
-    const ask = getAskInput(ctx);
-    expect(ask).toEqual({
-      permission: 'glob',
-      patterns: ['*.ts'],
-      always: ['*'],
-      metadata: {
-        backend: 'rg',
-        pattern: '*.ts',
-        path: 'src',
-        resolved_path: undefined,
-        real_path: undefined,
-        relative_pattern: undefined,
-        limit: DEFAULT_GLOB_LIMIT,
-        sort_by: 'mtime',
-        sort_order: 'desc',
-        hidden: true,
-        follow_symlinks: false,
-        timeout_ms: DEFAULT_GLOB_TIMEOUT_MS,
-      },
-    });
-
-    const metadata = getMetadataInput(ctx);
-    expect(metadata.title).toBe('*.ts');
-    expect(metadata.metadata.count).toBe(1);
-    expect(metadata.metadata.truncated).toBe(false);
-    expect(metadata.metadata.sort_by).toBe('mtime');
-    expect(metadata.metadata.sort_order).toBe('desc');
-  });
-
-  test('emits metadata when normalization fails', async () => {
-    const repoDir = temps.createRepo();
-    const glob = createGlobTool({
-      directory: repoDir,
-      worktree: repoDir,
-      client: {},
-    } as any);
-    const ctx = createExecutionContext(repoDir);
-
-    await expect(
-      glob.execute({ pattern: '*.ts', path: 'missing' }, ctx as any),
-    ).rejects.toThrow(/Search path does not exist/);
-
-    const metadata = getMetadataInput(ctx);
-    expect(metadata.title).toBe('*.ts');
-    expect(metadata.metadata.error_stage).toBe('normalize');
-    expect(metadata.metadata.count).toBe(0);
-  });
-
-  test('rejects an excessive deadline before requesting permission', async () => {
-    const repoDir = temps.createRepo();
-    const glob = createGlobTool({
-      directory: repoDir,
-      worktree: repoDir,
-      client: {},
-    } as any);
-    const ctx = createExecutionContext(repoDir);
-    await expect(
-      glob.execute(
-        { pattern: '*.ts', path: 'src', timeout_ms: MAX_TIMEOUT_MS + 1 },
-        ctx as any,
-      ),
-    ).rejects.toThrow(/timeout_ms must not exceed/);
-    expect(ctx.ask).not.toHaveBeenCalled();
-    expect(getMetadataInput(ctx).metadata.error_stage).toBe('normalize');
-  });
-
-  test('keeps normalization stage when a CPU-bound resolver exhausts the deadline', async () => {
-    const repoDir = temps.createRepo();
-    const ctx = createExecutionContext(repoDir);
-    const run: GlobRunner = mock(async () => {
-      throw new Error('runner must not be called');
-    });
-    const glob = createGlobTool(
-      { directory: repoDir, worktree: repoDir, client: {} } as any,
+test('glob requests permission once and preserves title, defaults and host metadata', async () => {
+  const { dir, tool, ctx, run } = setup();
+  const response = await tool.execute(args, ctx);
+  expect(ctx.ask.mock.calls).toEqual([
+    [
       {
-        run,
-        resolveCli: () => {
-          const until = performance.now() + 80;
-          while (performance.now() < until) {}
-          return resolveSystem();
+        permission: 'glob',
+        patterns: ['*.ts'],
+        always: ['*'],
+        metadata: {
+          backend: 'rg',
+          ...args,
+          resolved_path: undefined,
+          real_path: undefined,
+          relative_pattern: undefined,
+          limit: DEFAULT_GLOB_LIMIT,
+          sort_by: 'mtime',
+          sort_order: 'desc',
+          hidden: true,
+          follow_symlinks: false,
+          timeout_ms: DEFAULT_GLOB_TIMEOUT_MS,
         },
       },
-    );
-
-    await expect(
-      glob.execute(
-        { pattern: '*.ts', path: 'src', timeout_ms: 20 },
-        ctx as any,
-      ),
-    ).rejects.toThrow();
-    expect(getMetadataInput(ctx).metadata.error_stage).toBe('normalize');
-    expect(run).not.toHaveBeenCalled();
-  });
-
-  test('classifies a rejected permission prompt as permission failure', async () => {
-    const repoDir = temps.createRepo();
-    const ctx = createExecutionContext(repoDir);
-    ctx.ask.mockImplementation(async () => {
-      throw new Error('permission refused');
-    });
-    const run: GlobRunner = mock(async () => {
-      throw new Error('runner must not be called');
-    });
-    const glob = createGlobTool(
-      { directory: repoDir, worktree: repoDir, client: {} } as any,
-      { run, resolveCli: resolveSystem },
-    );
-
-    await expect(
-      glob.execute({ pattern: '*.ts', path: 'src' }, ctx as any),
-    ).rejects.toThrow('permission refused');
-    expect(getMetadataInput(ctx).metadata.error_stage).toBe('permission');
-    expect(run).not.toHaveBeenCalled();
-  });
-
-  test('does not let metadata failure break successful glob output', async () => {
-    const repoDir = temps.createRepo();
-    const run: GlobRunner = mock(async (input) => ({
-      files: [path.join(repoDir, 'src', 'a.ts')],
+    ],
+  ]);
+  const [input, signal, prepared] = run.mock.calls[0];
+  expect(input.searchPath).toBe(path.join(dir, 'src'));
+  expect(prepared?.cli).toBe(system);
+  expect(prepared?.clock.signal).toBe(signal);
+  expect(ctx.metadata).toHaveBeenCalledTimes(1);
+  const [progress] = ctx.metadata.mock.calls[0];
+  expect(progress).toMatchObject({
+    title: '*.ts',
+    metadata: {
       count: 1,
-      backend: 'rg' as const,
       truncated: false,
-      incomplete: false,
-      timedOut: false,
-      cancelled: false,
-      exitCode: 0,
-      cwd: input.searchPath,
-      stderr: '',
-    }));
-    const glob = createGlobTool(
-      { directory: repoDir, worktree: repoDir, client: {} } as any,
-      { run, resolveCli: resolveSystem },
-    );
-    const ctx = {
-      ...createExecutionContext(repoDir),
-      metadata: mock(() => {
-        throw new Error('metadata channel failed');
-      }),
-    };
-
-    const result = await glob.execute(
-      { pattern: '*.ts', path: 'src' },
-      ctx as any,
-    );
-
-    expect(result).toEqual({
-      title: '*.ts',
-      output: path.join(repoDir, 'src', 'a.ts'),
-      metadata: expect.objectContaining({ count: 1 }),
-    });
+      sort_by: 'mtime',
+      sort_order: 'desc',
+    },
   });
-
-  test('asks external_directory permission for searches outside the worktree', async () => {
-    const worktree = temps.createRepo();
-    const outside = temps.createRepo();
-    const run: GlobRunner = mock(async (input) => ({
-      files: [path.join(outside, 'src', 'a.ts')],
-      count: 1,
-      backend: 'rg' as const,
-      truncated: false,
-      incomplete: false,
-      timedOut: false,
-      cancelled: false,
-      exitCode: 0,
-      cwd: input.searchPath,
-      stderr: '',
-    }));
-    const tool = createGlobTool(
-      { directory: worktree, worktree, client: {} } as any,
-      { run, resolveCli: resolveSystem },
-    );
-    const ctx = createExecutionContext(worktree);
-
-    await tool.execute({ pattern: '*.ts', path: outside }, ctx as any);
-
-    expect(ctx.ask).toHaveBeenCalledTimes(2);
-    const external = getAskInput(ctx, 1);
-    const pattern = `${outside.replace(/\\/g, '/')}/*`;
-    expect(external).toEqual({
-      permission: 'external_directory',
-      patterns: [pattern],
-      always: [pattern],
-      metadata: {
-        filepath: outside,
-        parentDir: outside,
-        follow_symlinks: false,
-        may_traverse_outside_worktree: false,
-      },
-    });
+  expect(response).toEqual({
+    ...progress,
+    output: path.join(dir, 'src', 'a.ts'),
   });
+});
 
-  test('rejects unsupported symlink traversal before filesystem permissions', async () => {
-    const worktree = temps.createRepo();
-    const run: GlobRunner = mock(async () => {
-      throw new Error('runner must not be called');
-    });
-    const tool = createGlobTool(
-      { directory: worktree, worktree, client: {} } as any,
-      { run, resolveCli: resolveSystem },
-    );
-    const ctx = createExecutionContext(worktree);
-
-    await expect(
-      tool.execute({ pattern: '*.ts', follow_symlinks: true }, ctx as any),
-    ).rejects.toThrow(/follow_symlinks:true is unsupported/);
-    expect(run).not.toHaveBeenCalled();
-    expect(ctx.ask).not.toHaveBeenCalled();
-    expect(
-      ctx.ask.mock.calls.some(
-        (call) =>
-          (call as unknown as [{ permission: string }])[0].permission ===
-          'external_directory',
-      ),
-    ).toBe(false);
+test('invalid deadlines and traversal fail before permissions; missing external paths are authorized before stat', async () => {
+  const { tool, ctx, run } = setup();
+  await expect(
+    tool.execute({ ...args, timeout_ms: MAX_TIMEOUT_MS + 1 }, ctx),
+  ).rejects.toThrow('timeout_ms must not exceed');
+  await expect(
+    tool.execute({ ...args, follow_symlinks: true }, ctx),
+  ).rejects.toThrow('follow_symlinks:true is unsupported');
+  expect(ctx.ask).not.toHaveBeenCalled();
+  const missing = path.join(temps.createDir(), 'missing');
+  await expect(tool.execute({ ...args, path: missing }, ctx)).rejects.toThrow(
+    'Search path does not exist',
+  );
+  expect(ctx.ask.mock.calls[1][0].permission).toBe('external_directory');
+  expect(ctx.metadata.mock.calls.at(-1)?.[0]).toMatchObject({
+    title: '*.ts',
+    metadata: { error_stage: 'normalize', count: 0 },
   });
+  expect(run).not.toHaveBeenCalled();
+});
 
-  test('does not treat filesystem root worktree as an allowed boundary', async () => {
-    const projectDir = temps.createRepo();
-    const outside = temps.createRepo();
-    const run: GlobRunner = mock(async (input) => ({
-      files: [path.join(outside, 'src', 'a.ts')],
-      count: 1,
-      backend: 'rg' as const,
-      truncated: false,
-      incomplete: false,
-      timedOut: false,
-      cancelled: false,
-      exitCode: 0,
-      cwd: input.searchPath,
-      stderr: '',
-    }));
-    const tool = createGlobTool(
-      { directory: projectDir, worktree: '/', client: {} } as any,
-      { run, resolveCli: resolveSystem },
-    );
-    const ctx = createExecutionContext(projectDir, '/');
-
-    await tool.execute({ pattern: '*.ts', path: outside }, ctx as any);
-
-    expect(ctx.ask).toHaveBeenCalledTimes(2);
-    const external = getAskInput(ctx, 1);
-    expect(external.permission).toBe('external_directory');
+test('denial and a cancelled prompt never reach execution', async () => {
+  const { tool, ctx, run } = setup();
+  const rejected = new Error('permission refused');
+  ctx.ask.mockRejectedValueOnce(rejected);
+  await expect(tool.execute(args, ctx)).rejects.toBe(rejected);
+  expect(ctx.metadata.mock.calls[0][0].metadata?.error_stage).toBe(
+    'permission',
+  );
+  const controller = new AbortController();
+  const started = Promise.withResolvers<void>();
+  ctx.ask.mockImplementation(() => {
+    started.resolve();
+    return new Promise(() => {});
   });
+  const pending = tool.execute(args, { ...ctx, abort: controller.signal });
+  await started.promise;
+  controller.abort();
+  await expect(pending).rejects.toThrow(/abort/i);
+  expect(run).not.toHaveBeenCalled();
+});
 
-  test('asks external_directory before probing missing external paths', async () => {
-    const repoDir = temps.createRepo();
-    const outsideRoot = temps.createDir('opencode-betterglob-outside');
-    const missing = path.join(outsideRoot, 'missing');
-    const tool = createGlobTool({
-      directory: repoDir,
-      worktree: repoDir,
-      client: {},
-    } as any);
-    const ctx = createExecutionContext(repoDir);
-
-    await expect(
-      tool.execute({ pattern: '*.ts', path: missing }, ctx as any),
-    ).rejects.toThrow(/Search path does not exist/);
-
-    expect(ctx.ask).toHaveBeenCalledTimes(2);
-    const external = getAskInput(ctx, 1);
-    expect(external.permission).toBe('external_directory');
+test('a root worktree does not authorize external paths; a symlink also requires its real target', async () => {
+  const outside = temps.createRepo();
+  const { tool, ctx, dir } = setup({}, '/');
+  await tool.execute({ ...args, path: outside }, ctx);
+  const pattern = `${permissionPath(outside)}/*`;
+  expect(ctx.ask.mock.calls[1][0]).toEqual({
+    permission: 'external_directory',
+    patterns: [pattern],
+    always: [pattern],
+    metadata: {
+      filepath: outside,
+      parentDir: outside,
+      follow_symlinks: false,
+      may_traverse_outside_worktree: false,
+    },
   });
+  symlinkSync(outside, path.join(dir, 'linked'), 'dir');
+  ctx.ask.mockClear();
+  await tool.execute({ ...args, path: 'linked' }, { ...ctx, worktree: dir });
+  expect(ctx.ask.mock.calls.map(([a]) => a.permission)).toEqual([
+    'glob',
+    'external_directory',
+  ]);
+  expect(ctx.ask.mock.calls[1][0].metadata.filepath).toBe(outside);
+});
 
-  test('rejects follow_symlinks even when the search stays inside the worktree', async () => {
-    const repoDir = temps.createRepo();
-    const run: GlobRunner = mock(async (input) => ({
-      files: [path.join(repoDir, 'src', 'a.ts')],
-      count: 1,
-      backend: 'rg' as const,
-      truncated: false,
-      incomplete: false,
-      timedOut: false,
-      cancelled: false,
-      exitCode: 0,
-      cwd: input.searchPath,
-      stderr: '',
-    }));
-    const tool = createGlobTool(
-      { directory: repoDir, worktree: repoDir, client: {} } as any,
-      { run, resolveCli: resolveSystem },
-    );
-    const ctx = createExecutionContext(repoDir);
-
-    await expect(
-      tool.execute(
-        { pattern: '*.ts', path: 'src', follow_symlinks: true },
-        ctx as any,
-      ),
-    ).rejects.toThrow(/follow_symlinks:true is unsupported/);
-    expect(run).not.toHaveBeenCalled();
+test('the automatic budget excludes the install prompt and authorizes only that execution', async () => {
+  const { tool, ctx, run } = setup({
+    resolveCli: () => ({ ...system, source: 'missing-rg' }),
   });
-
-  test('cancels a pending permission request without leaving execute pending', async () => {
-    const repoDir = temps.createRepo();
-    const controller = new AbortController();
-    const pendingAsk = new Promise<void>(() => undefined);
-    const run: GlobRunner = mock(async () => {
-      throw new Error('runner must not be called');
-    });
-    const tool = createGlobTool(
-      { directory: repoDir, worktree: repoDir, client: {} } as any,
-      { run, resolveCli: resolveSystem },
-    );
-    const ctx = {
-      ...createExecutionContext(repoDir),
-      abort: controller.signal,
-      ask: mock(() => pendingAsk),
-    };
-
-    const pending = tool.execute({ pattern: '*.ts' }, ctx as any);
-    await Promise.resolve();
-    controller.abort();
-
-    await expect(pending).rejects.toThrow(/aborted|abort/i);
-    expect(run).not.toHaveBeenCalled();
+  jest.useFakeTimers();
+  ctx.ask.mockImplementation(async ({ permission }) => {
+    if (permission === 'install_ripgrep') jest.advanceTimersByTime(1_000);
   });
-
-  test('asks external_directory after normalization when an internal symlink resolves outside', async () => {
-    const repoDir = temps.createRepo();
-    const outside = temps.createRepo();
-    const linked = path.join(repoDir, 'linked');
-    symlinkSync(outside, linked, 'dir');
-    const run: GlobRunner = mock(async (input) => ({
-      files: [path.join(outside, 'src', 'a.ts')],
-      count: 1,
-      backend: 'rg' as const,
-      truncated: false,
-      incomplete: false,
-      timedOut: false,
-      cancelled: false,
-      exitCode: 0,
-      cwd: input.searchPath,
-      stderr: '',
-    }));
-    const tool = createGlobTool(
-      { directory: repoDir, worktree: repoDir, client: {} } as any,
-      { run, resolveCli: resolveSystem },
-    );
-    const ctx = createExecutionContext(repoDir);
-
-    await tool.execute({ pattern: '*.ts', path: 'linked' }, ctx as any);
-
-    expect(ctx.ask).toHaveBeenCalledTimes(2);
-    const external = getAskInput(ctx, 1);
-    expect(external.permission).toBe('external_directory');
-    expect(external.metadata.filepath).toBe(outside);
+  await tool.execute({ ...args, timeout_ms: 100 }, ctx);
+  const dir = permissionPath(getRipgrepCacheDir());
+  expect(ctx.ask.mock.calls[1][0]).toEqual({
+    permission: 'install_ripgrep',
+    patterns: [dir],
+    always: [dir],
+    metadata: { tool: 'glob', action: 'auto_install_ripgrep', cache_dir: dir },
   });
-
-  test('interrupts a resolver that exceeds the automatic deadline', async () => {
-    const repoDir = temps.createRepo();
-    const run: GlobRunner = mock(async () => {
-      throw new Error('runner must not be called');
-    });
-    const never = new Promise<ReturnType<typeof resolveSystem>>(
-      () => undefined,
-    );
-    const tool = createGlobTool(
-      { directory: repoDir, worktree: repoDir, client: {} } as any,
-      { run, resolveCli: () => never },
-    );
-    const ctx = createExecutionContext(repoDir);
-
-    await expect(
-      within(
-        tool.execute(
-          { pattern: '*.ts', path: 'src', timeout_ms: 10 },
-          ctx as any,
-        ),
-      ),
-    ).rejects.toThrow(/deadline|aborted/i);
-    expect(run).not.toHaveBeenCalled();
+  expect(run.mock.calls[0][0].allowAutoInstall).toBe(true);
+  ctx.ask.mockImplementation(async ({ permission }) => {
+    if (permission === 'install_ripgrep') throw new Error('declined');
   });
+  await expect(tool.execute(args, ctx)).rejects.toThrow('declined');
+  expect(run).toHaveBeenCalledTimes(1);
+});
 
-  test('passes the outer deadline to the runner and keeps its partial result', async () => {
-    const repoDir = temps.createRepo();
-    let receivedSignal: AbortSignal | undefined;
-    const run: GlobRunner = mock(
-      async (input, signal) =>
-        new Promise<GlobSearchResult>((resolve) => {
-          receivedSignal = signal;
-          const finish = () =>
-            resolve({
-              files: [path.join(repoDir, 'src', 'a.ts')],
-              count: 1,
-              backend: 'rg' as const,
-              truncated: false,
-              incomplete: true,
-              timedOut: true,
-              cancelled: false,
-              exitCode: 124,
-              cwd: input.searchPath,
-              stderr: '',
-            });
-          if (signal.aborted) finish();
-          else signal.addEventListener('abort', finish, { once: true });
-        }),
-    );
-    const tool = createGlobTool(
-      { directory: repoDir, worktree: repoDir, client: {} } as any,
-      { run, resolveCli: resolveSystem },
-    );
-    const ctx = createExecutionContext(repoDir);
+test('synchronous work exhausting the budget fails at normalization, before runner launch', async () => {
+  const { tool, ctx, run } = setup({
+    resolveCli: () => {
+      const after = performance.now() + 1_000;
+      spyOn(performance, 'now').mockReturnValue(after);
+      return system;
+    },
+  });
+  await expect(tool.execute({ ...args, timeout_ms: 100 }, ctx)).rejects.toThrow(
+    /deadline/,
+  );
+  expect(ctx.metadata.mock.calls[0][0].metadata?.error_stage).toBe('normalize');
+  expect(run).not.toHaveBeenCalled();
+});
 
-    const result = await within(
-      tool.execute(
-        { pattern: '*.ts', path: 'src', timeout_ms: 50 },
-        ctx as any,
-      ),
-    );
+test('preflight that never settles is interrupted by the same deadline', async () => {
+  const started = Promise.withResolvers<void>();
+  const { tool, ctx, run } = setup({
+    resolveCli: () => {
+      started.resolve();
+      return new Promise(() => {});
+    },
+  });
+  jest.useFakeTimers();
+  const pending = tool.execute({ ...args, timeout_ms: 100 }, ctx);
+  await started.promise;
+  jest.advanceTimersByTime(100);
+  await expect(pending).rejects.toThrow(/deadline/);
+  expect(run).not.toHaveBeenCalled();
+});
 
-    expect(result).toBeDefined();
-    if (!result) return;
-    expect(receivedSignal?.aborted).toBe(true);
-    expect(result).toEqual({
-      title: '*.ts',
-      output: expect.stringContaining(path.join(repoDir, 'src', 'a.ts')),
-      metadata: expect.objectContaining({
-        timed_out: true,
+test('runner cleanup can return partial results after the automatic deadline', async () => {
+  const started = Promise.withResolvers<void>();
+  const cleanup = Promise.withResolvers<void>();
+  const { tool, ctx, dir } = setup({
+    run: async (input, signal) => {
+      started.resolve();
+      await new Promise<void>((resolve) =>
+        signal.addEventListener('abort', () => resolve(), { once: true }),
+      );
+      await cleanup.promise;
+      return {
+        ...result(input.searchPath),
+        timedOut: true,
         incomplete: true,
-        count: 1,
-      }),
-    });
+        exitCode: 124,
+      };
+    },
   });
-
-  test('waits for bounded runner cleanup after the execution deadline', async () => {
-    const repoDir = temps.createRepo();
-    let receivedSignal: AbortSignal | undefined;
-    const started = Promise.withResolvers<void>();
-    const run: GlobRunner = mock(
-      async (input, signal) =>
-        new Promise<GlobSearchResult>((resolve) => {
-          receivedSignal = signal;
-          started.resolve();
-          signal.addEventListener(
-            'abort',
-            () => {
-              setTimeout(
-                () =>
-                  resolve({
-                    files: [path.join(repoDir, 'src', 'a.ts')],
-                    count: 1,
-                    backend: 'rg' as const,
-                    truncated: false,
-                    incomplete: true,
-                    timedOut: true,
-                    cancelled: false,
-                    exitCode: 124,
-                    cwd: input.searchPath,
-                    stderr: 'cleanup completed',
-                  }),
-                1_100,
-              );
-            },
-            { once: true },
-          );
-        }),
-    );
-    const tool = createGlobTool(
-      { directory: repoDir, worktree: repoDir, client: {} } as any,
-      { run, resolveCli: resolveSystem },
-    );
-    const ctx = createExecutionContext(repoDir);
-    jest.useFakeTimers();
-    const pending = tool.execute(
-      { pattern: '*.ts', path: 'src', timeout_ms: 20 },
-      ctx as any,
-    );
-    await started.promise;
-    jest.advanceTimersByTime(20);
-    await Promise.resolve();
-    jest.advanceTimersByTime(1100);
-    jest.useRealTimers();
-    const result = await within(pending);
-    expect(result).toBeDefined();
-    if (!result) return;
-    expect(receivedSignal?.aborted).toBe(true);
-    expect(result).toEqual({
-      title: '*.ts',
-      output: expect.stringContaining(path.join(repoDir, 'src', 'a.ts')),
-      metadata: expect.objectContaining({
-        timed_out: true,
-        incomplete: true,
-        count: 1,
-        error: undefined,
-      }),
-    });
+  jest.useFakeTimers();
+  const pending = tool.execute({ ...args, timeout_ms: 100 }, ctx);
+  await started.promise;
+  jest.advanceTimersByTime(100);
+  jest.advanceTimersByTime(1_100);
+  cleanup.resolve();
+  expect(await pending).toMatchObject({
+    output: expect.stringContaining(path.join(dir, 'src', 'a.ts')),
+    metadata: { timed_out: true, incomplete: true, count: 1, exit_code: 124 },
   });
+});
 
-  test('asks permission before auto-installing ripgrep when missing', async () => {
-    const repoDir = temps.createRepo();
-    const toolPath = '/tmp/fake-rg';
-    const run: GlobRunner = mock(async (input) => ({
-      files: [path.join(repoDir, 'src', 'a.ts')],
-      count: 1,
-      backend: 'rg' as const,
-      truncated: false,
-      incomplete: false,
-      timedOut: false,
-      cancelled: false,
-      exitCode: 0,
-      command: [toolPath, '--files'],
-      cwd: input.searchPath,
-      stderr: '',
-    }));
-    const tool = createGlobTool(
-      { directory: repoDir, worktree: repoDir, client: {} } as any,
-      {
-        run,
-        resolveCli: () => ({
-          path: 'rg',
-          backend: 'rg',
-          source: 'missing-rg',
-        }),
-      },
-    );
-    const ctx = createExecutionContext(repoDir);
-
-    await tool.execute({ pattern: '*.ts', path: 'src' }, ctx as any);
-
-    expect(ctx.ask).toHaveBeenCalledTimes(2);
-    const install = getAskInput(ctx, 1);
-    expect(install.permission).toBe('install_ripgrep');
-    expect(install.metadata.action).toBe('auto_install_ripgrep');
-    const cacheDir = permissionPath(getRipgrepCacheDir());
-    expect(install).toEqual({
-      permission: 'install_ripgrep',
-      patterns: [cacheDir],
-      always: [cacheDir],
-      metadata: {
-        tool: 'glob',
-        action: 'auto_install_ripgrep',
-        cache_dir: cacheDir,
-      },
-    });
+test('Effect permissions run once and a broken metadata channel does not discard output', async () => {
+  const { tool, ctx, dir } = setup();
+  const ask = mock(() => {});
+  ctx.metadata.mockImplementation(() => {
+    throw new Error('channel failed');
   });
-
-  test('supports ask implementations that return Effect', async () => {
-    const repoDir = temps.createRepo();
-    const run: GlobRunner = mock(async (input) => ({
-      files: [path.join(repoDir, 'src', 'a.ts')],
-      count: 1,
-      backend: 'rg' as const,
-      truncated: false,
-      incomplete: false,
-      timedOut: false,
-      cancelled: false,
-      exitCode: 0,
-      cwd: input.searchPath,
-      stderr: '',
-    }));
-    const tool = createGlobTool(
-      { directory: repoDir, worktree: repoDir, client: {} } as any,
-      { run, resolveCli: resolveSystem },
-    );
-    let calls = 0;
-    const ctx = {
-      ...createExecutionContext(repoDir),
-      ask: mock(() =>
-        Effect.sync(() => {
-          calls += 1;
-        }),
-      ),
-    };
-
-    const result = await tool.execute(
-      { pattern: '*.ts', path: 'src' },
-      ctx as any,
-    );
-
-    expect(result).toEqual({
-      title: '*.ts',
-      output: path.join(repoDir, 'src', 'a.ts'),
-      metadata: expect.objectContaining({ count: 1 }),
-    });
-    expect(calls).toBe(1);
-    await expect(
-      resolveOpenCodeEffect(Effect.fail(new Error('effect failed'))),
-    ).rejects.toThrow('effect failed');
+  const response = await tool.execute(args, {
+    ...ctx,
+    // @ts-expect-error The v1 declaration only describes Promise-based hosts.
+    ask: () => Effect.sync(ask),
   });
-
-  test('normalizes Windows permission separators without altering POSIX paths', () => {
-    expect(permissionPath('C:\\src\\cache', 'win32')).toBe('C:/src/cache');
-    expect(permissionPath('C:\\src\\cache', 'linux')).toBe('C:\\src\\cache');
+  expect(ask).toHaveBeenCalledTimes(1);
+  expect(response).toMatchObject({
+    output: path.join(dir, 'src', 'a.ts'),
+    metadata: { count: 1 },
   });
+  await expect(
+    resolveOpenCodeEffect(Effect.fail(new Error('effect failed'))),
+  ).rejects.toThrow('effect failed');
+});
+
+test('normalizes Windows permission separators without altering POSIX paths', () => {
+  expect(permissionPath('C:\\src\\cache', 'win32')).toBe('C:/src/cache');
+  expect(permissionPath('C:\\src\\cache', 'linux')).toBe('C:\\src\\cache');
 });

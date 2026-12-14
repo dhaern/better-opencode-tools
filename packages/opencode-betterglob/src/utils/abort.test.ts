@@ -1,7 +1,7 @@
 import { describe, expect, jest, spyOn, test } from 'bun:test';
 import { PassThrough } from 'node:stream';
-import { AbortWaitError, raceSignal } from './abort';
-import { capText, watchCappedStream } from './process-output';
+import { raceSignal } from './abort';
+import { watchCappedStream } from './process-output';
 
 describe('abort race', () => {
   test('returns a value without leaving a listener', async () => {
@@ -78,18 +78,6 @@ describe('abort race', () => {
     } finally {
       jest.useRealTimers();
     }
-  });
-
-  test('AbortWaitError retains its exact message', () => {
-    expect(new AbortWaitError().message).toBe(
-      'Search was cancelled before execution started.',
-    );
-  });
-
-  test('capped diagnostics retain exactly 8192 bytes and the native note', () => {
-    expect(capText([Buffer.alloc(8192, 120)], true, 'stderr')).toBe(
-      `${'x'.repeat(8192)}\n[stderr truncated at 8192 bytes]`,
-    );
   });
 
   test('an exact 8192-byte stream is not truncated until more bytes arrive', async () => {

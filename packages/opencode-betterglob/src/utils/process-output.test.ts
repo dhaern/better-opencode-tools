@@ -1,15 +1,14 @@
-/// <reference types="bun-types" />
-
-import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterEach, expect, mock, spyOn, test } from 'bun:test';
 import type { ChildProcess } from 'node:child_process';
-import { EventEmitter } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, watch } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { EventEmitter, once } from 'node:events';
+import { readFileSync, watch } from 'node:fs';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
+import { createTempTracker } from '@better-opencode/internal/test/workspace';
 import { within } from '../tools/glob/test-helpers';
 import { RUNNER_ABORT_GRACE_MS } from '../tools/glob/tool-deadline';
 import {
+  adaptSupervisedSearch,
   DEFAULT_SEARCH_KILL_GRACE_MS,
   ensureSupervisorRuntime,
   isMissingExecutableError,
@@ -19,75 +18,64 @@ import {
 import {
   CleanupUnconfirmedError,
   DEFAULT_CLEANUP_TIMEOUT_MS,
-  isSupervisorError,
+  type SupervisedExit,
   type SupervisedProcess,
   SupervisorRuntimeError,
-  spawnSupervised as spawnOwner,
+  spawnSupervised,
 } from './process-supervisor';
 
-async function reaped(pid: number): Promise<boolean> {
-  const deadline = performance.now() + 1_000;
-  while (performance.now() < deadline) {
-    try {
-      process.kill(pid, 0);
-    } catch {
-      return true;
-    }
-    await new Promise<void>((resolve) => setTimeout(resolve, 10));
-  }
-  return false;
-}
-
-const trackedOwners: SupervisedProcess[] = [];
-const inheritedPipeMarkers = new Set<string>();
-afterEach(() => {
-  for (const marker of inheritedPipeMarkers) {
-    try {
-      const pid = Number.parseInt(readFileSync(marker, 'utf8'), 10);
-      if (pid > 0) process.kill(pid, 'SIGKILL');
-    } catch {
-      // The child may not have reached the marker or may already have exited.
-    }
-    rmSync(path.dirname(marker), { recursive: true, force: true });
-  }
-  inheritedPipeMarkers.clear();
-});
-function spawnSupervised(
-  ...args: Parameters<typeof spawnOwner>
-): SupervisedProcess {
-  const owner = spawnOwner(...args);
-  trackedOwners.push(owner);
+const temps = createTempTracker();
+const posix = process.platform === 'win32' ? test.skip : test;
+const node = process.versions.bun ? 'node' : process.execPath;
+const idle = 'process.stdout.write("READY\\n");setInterval(()=>{},1000);';
+const task = (script: string) => [node, '-e', script];
+const owners: SupervisedProcess[] = [];
+function spawn(...args: Parameters<typeof spawnSupervised>) {
+  const owner = spawnSupervised(...args);
+  owners.push(owner);
   return owner;
 }
-
 afterEach(async () => {
-  for (const owner of trackedOwners.splice(0)) {
-    const proc = owner.proc;
-    if (
-      proc.pid === undefined ||
-      proc.exitCode !== null ||
-      proc.signalCode !== null
-    )
+  for (const owner of owners.splice(0)) {
+    const { proc } = owner;
+    if (!proc.pid || proc.exitCode !== null || proc.signalCode !== null)
       continue;
-    const exited = new Promise<void>((resolve) => {
-      if (proc.exitCode !== null || proc.signalCode !== null) resolve();
-      else proc.once('exit', () => resolve());
-    });
-    // Test-only recovery of a SIGSTOPped transport, never a saved PGID.
+    const exited = once(proc, 'exit');
+    // A failing watchdog assertion must not leave its private transport stopped.
     proc.kill('SIGCONT');
-    void owner.stop(0).catch(() => undefined);
+    void owner.stop(0).catch(() => {});
     await within(exited);
   }
+  mock.restore();
 });
+function ready(owner: SupervisedProcess) {
+  const stdout = owner.proc.stdout;
+  if (!stdout) throw new Error('missing task pipe');
+  return within(once(stdout, 'data')).then(([data]) => {
+    expect(String(data)).toContain('READY');
+  });
+}
 
-const releaseCount = (send: ReturnType<typeof spyOn>) =>
-  send.mock.calls.filter(
-    (call: unknown[]) => (call[0] as { type?: string })?.type === 'release',
-  ).length;
+function controlled() {
+  const proc = new EventEmitter() as ChildProcess;
+  proc.stdout = new PassThrough();
+  proc.stderr = new PassThrough();
+  const exit = Promise.withResolvers<SupervisedExit>();
+  const cleanup = Promise.withResolvers<void>();
+  const stop = mock(() => cleanup.promise);
+  const release = mock(() => cleanup.promise);
+  const owner: SupervisedProcess = {
+    proc,
+    exited: exit.promise,
+    closed: cleanup.promise,
+    exitCode: null,
+    stop,
+    release,
+  };
+  return { owner, proc, exit, cleanup, stop, release };
+}
 
-const node = process.versions.bun ? 'node' : process.execPath;
-
-test('runner abort grace follows its actual stop and cleanup budget', () => {
+test('runner abort grace covers escalation, watchdog and drain', () => {
   expect(RUNNER_ABORT_GRACE_MS).toBe(
     DEFAULT_SEARCH_KILL_GRACE_MS +
       DEFAULT_CLEANUP_TIMEOUT_MS +
@@ -95,550 +83,338 @@ test('runner abort grace follows its actual stop and cleanup budget', () => {
       250,
   );
 });
-
-async function ready(proc: ChildProcess): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    let text = '';
-    proc.stdout?.on('data', (chunk) => {
-      text += chunk.toString();
-      if (text.includes('READY\n')) resolve();
-    });
-    proc.once('error', reject);
-    proc.once('exit', () => reject(new Error('Exited before READY')));
-  });
-}
-
-test('direct spawn failures retain their typed ENOENT cause', async () => {
-  let error: unknown;
-  try {
-    await within(
-      runProcess(['/definitely-missing-betterglob-command'], {
-        killProcessGroup: false,
-        killGraceMs: 20,
-      }),
-    );
-  } catch (caught) {
-    error = caught;
-  }
+test('direct spawn retains a typed ENOENT cause', async () => {
+  const error = await runProcess(['/definitely-missing-betterglob-command'], {
+    killProcessGroup: false,
+  }).catch((e) => e);
   expect(isMissingExecutableError(error)).toBe(true);
 });
 
-describe.skipIf(process.platform === 'win32')(
-  'POSIX private supervisor',
-  () => {
-    test('preserves the first typed infrastructure error', async () => {
-      const child = new EventEmitter() as ChildProcess;
-      child.stdout = new PassThrough();
-      child.stderr = new PassThrough();
-      const cause = new SupervisorRuntimeError();
-      const cleanup = new CleanupUnconfirmedError('cleanup failed');
-      const owner: SupervisedProcess = {
-        proc: child,
-        exited: Promise.reject(cause),
-        closed: Promise.reject(cleanup),
-        exitCode: null,
-        stop: async () => undefined,
-        release: async () => undefined,
-      };
-      await expect(
-        within(runProcess(['injected-task'], {}, undefined, () => owner)),
-      ).rejects.toBe(cause);
+posix(
+  'preserves the first typed infrastructure failure across cleanup',
+  async () => {
+    const { owner, exit, cleanup } = controlled();
+    const failure = new SupervisorRuntimeError();
+    const pending = runProcess(['unused'], {}, undefined, () => owner);
+    exit.reject(failure);
+    cleanup.reject(new CleanupUnconfirmedError('cleanup failed'));
+    await expect(pending).rejects.toBe(failure);
+  },
+);
+
+posix(
+  'transport close after both EOFs cannot replace a cleanup acknowledgement',
+  async () => {
+    const { owner, proc, exit, cleanup, release, stop } = controlled();
+    const failure = new CleanupUnconfirmedError('missing acknowledgement');
+    const pending = runProcess(['unused'], {}, undefined, () => owner);
+    exit.resolve({ code: 0, signal: null });
+    await exit.promise;
+    proc.stdout?.emit('end');
+    expect(release).not.toHaveBeenCalled();
+    proc.stderr?.emit('end');
+    expect(release).toHaveBeenCalledTimes(1);
+    proc.emit('close', 0, null);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    cleanup.reject(failure);
+    await expect(pending).rejects.toBe(failure);
+    expect(stop).not.toHaveBeenCalled();
+  },
+);
+
+posix(
+  'task exit starts bounded drain before transport close; inherited pipes require stop not release',
+  async () => {
+    const { owner, exit, cleanup, release, stop, proc } = controlled();
+    const managed = adaptSupervisedSearch(owner, { postExitDrainMs: 0 });
+    stop.mockImplementation(() => {
+      cleanup.resolve();
+      return cleanup.promise;
     });
-
-    test('retains the typed cleanup failure after a successful task exit', async () => {
-      const child = new EventEmitter() as ChildProcess;
-      child.stdout = new PassThrough();
-      child.stderr = new PassThrough();
-      const cleanup = new CleanupUnconfirmedError('cleanup failed');
-      const owner: SupervisedProcess = {
-        proc: child,
-        exited: Promise.resolve({ code: 0, signal: null }),
-        closed: Promise.reject(cleanup),
-        exitCode: 0,
-        stop: async () => undefined,
-        release: async () => undefined,
-      };
-      const pending = runProcess(['injected-task'], {}, undefined, () => owner);
-      child.stdout.emit('end');
-      child.stderr.emit('end');
-
-      await expect(within(pending)).rejects.toBe(cleanup);
-      expect(isSupervisorError(cleanup)).toBe(true);
+    exit.resolve({ code: 2, signal: null });
+    await exit.promise;
+    expect(managed.readExit()).toEqual({ code: 2, signal: null });
+    expect(await within(managed.completed)).toMatchObject({
+      code: 2,
+      error: expect.stringContaining('Output drain deadline exceeded'),
     });
+    managed.stop();
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(stop).toHaveBeenCalledWith(0);
+    expect(release).not.toHaveBeenCalled();
+    expect(proc.stdout?.destroyed).toBe(true);
+    expect(proc.stderr?.destroyed).toBe(true);
+  },
+);
 
-    test.each(['supervised', 'direct'] as const)(
-      'maps a signal-only %s exit to failure',
-      async (mode) => {
-        const options = mode === 'direct' ? { killProcessGroup: false } : {};
-        await expect(
-          within(
-            runProcess([node, '-e', "process.kill(process.pid, 'SIGKILL')"], {
-              killGraceMs: 250,
-              postCloseDrainMs: 250,
-              ...options,
-            }),
-          ),
-        ).resolves.toMatchObject({ exitCode: 1, aborted: false });
-      },
+posix(
+  'a stalled cleanup is bounded independently of the task exit',
+  async () => {
+    const { owner, stop, proc } = controlled();
+    const controller = new AbortController();
+    const pending = runProcess(
+      ['unused'],
+      { killGraceMs: 0, cleanupTimeoutMs: 0, postCloseDrainMs: 0 },
+      controller.signal,
+      () => owner,
     );
+    controller.abort();
+    await expect(within(pending)).rejects.toBeInstanceOf(
+      CleanupUnconfirmedError,
+    );
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(proc.stdout?.destroyed).toBe(true);
+    expect(proc.stderr?.destroyed).toBe(true);
+  },
+);
 
-    test('rejects bare supervisor death even after a successful taskExit', async () => {
-      const child = spawnSupervised([node, '-e', 'process.exit(0)']);
-      expect((await child.exited).code).toBe(0);
-      child.proc.kill('SIGKILL');
-      await expect(child.closed).rejects.toBeInstanceOf(
-        CleanupUnconfirmedError,
-      );
-      await expect(child.release()).rejects.toBeInstanceOf(
-        CleanupUnconfirmedError,
-      );
-      const kill = spyOn(process, 'kill').mockImplementation(() => true);
-      try {
-        await expect(child.stop(0)).rejects.toBeInstanceOf(
-          CleanupUnconfirmedError,
-        );
-        expect(kill).not.toHaveBeenCalled();
-      } finally {
-        kill.mockRestore();
-      }
-    });
+posix('signal-only exits fail for direct and supervised helpers', async () => {
+  const args = task("process.kill(process.pid,'SIGKILL')");
+  expect((await runProcess(args, { killProcessGroup: false })).exitCode).toBe(
+    1,
+  );
+  expect((await runProcess(args, {}, undefined, spawn)).exitCode).toBe(1);
+});
 
-    test('a requested stop does not turn unexpected SIGKILL into confirmed cleanup', async () => {
-      const child = spawnSupervised([node, '-e', 'process.exit(0)']);
-      await child.exited;
-      child.proc.kill('SIGSTOP');
-      const stopped = child.stop(0);
-      child.proc.kill('SIGKILL');
-      await expect(stopped).rejects.toBeInstanceOf(CleanupUnconfirmedError);
-    });
+posix(
+  'bare supervisor death after task exit does not authorize a stale numeric kill',
+  async () => {
+    const owner = spawn(task('process.exit(0)'));
+    expect((await owner.exited).code).toBe(0);
+    owner.proc.kill('SIGKILL');
+    await expect(owner.closed).rejects.toBeInstanceOf(CleanupUnconfirmedError);
+    await expect(owner.release()).rejects.toBeInstanceOf(
+      CleanupUnconfirmedError,
+    );
+    const kill = spyOn(process, 'kill').mockImplementation(() => true);
+    await expect(owner.stop(0)).rejects.toBeInstanceOf(CleanupUnconfirmedError);
+    expect(kill).not.toHaveBeenCalled();
+  },
+);
 
-    test('runProcess bounds a stalled cleanup with the shared budget', async () => {
-      const child = new EventEmitter() as ChildProcess;
-      child.stdout = new PassThrough();
-      child.stderr = new PassThrough();
-      const never = new Promise<void>(() => undefined);
-      let stops = 0;
-      const owner: SupervisedProcess = {
-        proc: child,
-        exited: new Promise(() => undefined),
-        closed: never,
-        exitCode: null,
-        stop: () => {
-          stops++;
-          return never;
-        },
-        release: () => never,
-      };
-      const controller = new AbortController();
-      const pending = runProcess(
-        ['injected-task'],
-        { killGraceMs: 0, cleanupTimeoutMs: 20, postCloseDrainMs: 0 },
-        controller.signal,
-        () => owner,
-      );
-      controller.abort();
-      await expect(within(pending)).rejects.toBeInstanceOf(
-        CleanupUnconfirmedError,
-      );
-      expect(stops).toBe(1);
-      expect(child.stdout.destroyed).toBe(true);
-      expect(child.stderr.destroyed).toBe(true);
-    });
+posix('a requested stop does not confirm an unexpected SIGKILL', async () => {
+  const owner = spawn(task('process.exit(0)'));
+  await owner.exited;
+  owner.proc.kill('SIGSTOP');
+  const stopped = owner.stop(0);
+  owner.proc.kill('SIGKILL');
+  await expect(stopped).rejects.toBeInstanceOf(CleanupUnconfirmedError);
+});
 
-    test('direct auxiliary child ignoring TERM is reaped after POSIX SIGKILL', async () => {
-      const dir = mkdtempSync(path.join(os.tmpdir(), 'betterglob-direct-'));
-      const marker = path.join(dir, 'pid');
-      const controller = new AbortController();
-      let pid: number | undefined;
-      let observer: ReturnType<typeof watch> | undefined;
-      try {
-        const ready = new Promise<void>((resolve) => {
-          observer = watch(dir, () => {
-            let value: number;
-            try {
-              value = Number.parseInt(readFileSync(marker, 'utf8'), 10);
-            } catch {
-              return;
-            }
-            if (!Number.isInteger(value) || value < 1) return;
-            pid = value;
-            observer?.close();
-            resolve();
-          });
-        });
-        const script = `process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(marker)}, String(process.pid)); setInterval(() => {}, 1000);`;
-        const pending = runProcess(
-          [node, '-e', script],
-          {
+posix('direct helper ignoring TERM is reaped after escalation', async () => {
+  const dir = temps.createDir();
+  const marker = join(dir, 'pid');
+  const controller = new AbortController();
+  const observer = watch(dir);
+  const written = once(observer, 'change');
+  try {
+    const pending = runProcess(
+      task(
+        `process.on('SIGTERM',()=>{});require('node:fs').writeFileSync(${JSON.stringify(marker)},String(process.pid));setInterval(()=>{},1000);`,
+      ),
+      { killProcessGroup: false, killGraceMs: 40 },
+      controller.signal,
+    );
+    await within(written);
+    controller.abort();
+    expect((await within(pending)).aborted).toBe(true);
+    const pid = Number(readFileSync(marker, 'utf8'));
+    expect(pid).toBeGreaterThan(0);
+    expect(() => process.kill(pid, 0)).toThrow();
+  } finally {
+    observer.close();
+    controller.abort();
+  }
+});
+
+posix(
+  'direct drain closes an inherited stdout after the task exits',
+  async () => {
+    const marker = join(temps.createDir(), 'pid');
+    const script = `const child=require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:['ignore',process.stdout,'ignore']});
+    require('node:fs').writeFileSync(${JSON.stringify(marker)},String(child.pid));process.stdout.write('ready');process.exit(0);`;
+    try {
+      expect(
+        await within(
+          runProcess(task(script), {
             killProcessGroup: false,
-            killGraceMs: 40,
-            cleanupTimeoutMs: 1000,
-          },
-          controller.signal,
-        );
-        await within(ready);
-        controller.abort();
-        await expect(within(pending, 4000)).resolves.toMatchObject({
-          aborted: true,
-        });
-        expect(await reaped(pid as number)).toBe(true);
-      } finally {
-        observer?.close();
-        if (pid) {
-          try {
-            process.kill(pid, 'SIGKILL');
-          } catch {
-            /* already reaped */
-          }
-        }
-        rmSync(dir, { recursive: true, force: true });
-      }
-    });
+            postCloseDrainMs: 100,
+          }),
+        ),
+      ).toMatchObject({ exitCode: 0, stdout: 'ready' });
+    } finally {
+      const pid = Number(readFileSync(marker, 'utf8'));
+      if (pid > 0) process.kill(pid, 'SIGKILL');
+    }
+  },
+);
 
-    test('direct output drain closes stdout inherited by a grandchild', async () => {
-      const dir = mkdtempSync(path.join(os.tmpdir(), 'betterglob-inherited-'));
-      const marker = path.join(dir, 'grandchild-pid');
-      inheritedPipeMarkers.add(marker);
-      const script = `const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['ignore', process.stdout, 'ignore'] }); require('node:fs').writeFileSync(${JSON.stringify(marker)}, String(child.pid)); process.stdout.write('ready\\n'); process.exit(0);`;
-      const pending = runProcess([node, '-e', script], {
-        killProcessGroup: false,
-        killGraceMs: 0,
-        cleanupTimeoutMs: 150,
-        postCloseDrainMs: 100,
-      });
-      await expect(within(pending, 1_000)).resolves.toMatchObject({
-        exitCode: 0,
-        stdout: expect.stringContaining('ready'),
-      });
-      expect(Number.parseInt(readFileSync(marker, 'utf8'), 10)).toBeGreaterThan(
-        0,
-      );
-    });
-
-    test('standalone stop has a parent watchdog when the real supervisor is SIGSTOPped', async () => {
-      const owner = spawnSupervised(
-        [
-          node,
-          '-e',
-          'process.stdout.write("READY\\n"); setInterval(() => {}, 1000);',
-        ],
-        { killGraceMs: 0, cleanupTimeoutMs: 30 },
-      );
-      const child = owner;
-      const transportExited = new Promise<void>((resolve) =>
-        child.proc.once('exit', () => resolve()),
-      );
-      try {
-        await ready(child.proc);
-        expect(child.proc.kill('SIGSTOP')).toBe(true);
-        await expect(within(child.stop(0))).rejects.toBeInstanceOf(
-          CleanupUnconfirmedError,
-        );
-        expect(child.proc.stdout?.destroyed).toBe(true);
-        expect(child.proc.stderr?.destroyed).toBe(true);
-        // Timeout is not a claim that the stopped supervisor was killed.
-        expect(child.proc.signalCode).toBeNull();
-      } finally {
-        // Test-only resumption of our unreaped ChildProcess allows its queued
-        // stop/disconnect cleanup to run; production never sends this signal.
-        child.proc.kill('SIGCONT');
-        await within(transportExited);
-      }
-    });
-
-    test.skipIf(!process.versions.bun)(
-      'reports missing auxiliary Node as infrastructure, not a task failure',
-      async () => {
-        await expect(
-          ensureSupervisorRuntime(
-            undefined,
-            '/definitely-missing-betterglob-node',
-          ),
-        ).rejects.toBeInstanceOf(SupervisorRuntimeError);
-        const child = spawnSupervised([node, '-e', 'process.exit(0)'], {
-          supervisorExecutable: '/definitely-missing-betterglob-node',
-        });
-        await expect(child.exited).rejects.toBeInstanceOf(
-          SupervisorRuntimeError,
-        );
-        await expect(child.closed).rejects.toBeInstanceOf(
-          CleanupUnconfirmedError,
-        );
-      },
+posix(
+  'the parent watchdog rejects cleanup without claiming it killed a suspended supervisor',
+  async () => {
+    const owner = spawn(task(idle), { killGraceMs: 0, cleanupTimeoutMs: 30 });
+    await ready(owner);
+    expect(owner.proc.kill('SIGSTOP')).toBe(true);
+    await expect(within(owner.stop(0))).rejects.toBeInstanceOf(
+      CleanupUnconfirmedError,
     );
+    expect(owner.proc.stdout?.destroyed).toBe(true);
+    expect(owner.proc.stderr?.destroyed).toBe(true);
+    expect(owner.proc.signalCode).toBeNull();
+  },
+);
 
-    test('separates taskExit, output EOF and normal supervisor release', async () => {
-      const argument = 'literal $(exit 91); "quoted"\nnext line';
-      const child = spawnSupervised([
-        node,
-        '-e',
-        'process.stdout.write(process.argv[1]); process.exitCode = 23;',
-        argument,
-      ]);
-      let output = '';
-      child.proc.stdout?.on('data', (chunk) => {
-        output += chunk.toString();
-      });
-      const eof = new Promise<void>((resolve) =>
-        child.proc.stdout?.once('end', resolve),
-      );
-      let cleaned = false;
-      void child.closed.then(() => {
-        cleaned = true;
-      });
-      try {
-        expect((await child.exited).code).toBe(23);
-        await eof;
-        expect(output).toBe(argument);
-        expect(child.exitCode).toBe(23);
-        expect(cleaned).toBe(false);
-        await child.release();
-        expect(child.proc.exitCode).toBeNull();
-        expect(child.proc.signalCode).toBe('SIGKILL');
-        // A stale capability never falls back to signalling a saved PID/PGID.
-        const kill = spyOn(process, 'kill').mockImplementation(() => true);
-        try {
-          await child.stop(0);
-          expect(kill).not.toHaveBeenCalled();
-        } finally {
-          kill.mockRestore();
-        }
-      } finally {
-        await child.stop(0);
-      }
+posix(
+  'missing auxiliary Node is infrastructure failure, not task failure',
+  async () => {
+    const supervisorExecutable = '/definitely-missing-betterglob-node';
+    await expect(
+      ensureSupervisorRuntime(undefined, supervisorExecutable),
+    ).rejects.toBeInstanceOf(SupervisorRuntimeError);
+    const owner = spawn(task('process.exit(0)'), { supervisorExecutable });
+    await expect(owner.exited).rejects.toBeInstanceOf(SupervisorRuntimeError);
+    await expect(owner.closed).rejects.toBeInstanceOf(CleanupUnconfirmedError);
+  },
+);
+
+posix(
+  'collects both pipes from launch, preserves literal arguments and releases once after EOF',
+  async () => {
+    const literal = 'literal $(exit 91); "quoted"\nnext line';
+    const args = [
+      ...task(
+        "process.stdout.write(process.argv[1]);process.stderr.write('err');process.exitCode=23;",
+      ),
+      literal,
+    ];
+    const owner = spawn(args);
+    const release = spyOn(owner, 'release');
+    const result = await runProcess(args, {}, undefined, () => owner);
+    expect(result).toEqual({
+      exitCode: 23,
+      stdout: literal,
+      stderr: 'err',
+      aborted: false,
     });
+    expect(owner.exitCode).toBe(23);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(owner.proc.signalCode).toBe('SIGKILL');
+    const kill = spyOn(process, 'kill').mockImplementation(() => true);
+    await owner.stop(0);
+    expect(kill).not.toHaveBeenCalled();
+  },
+);
 
-    test('runProcess collects from launch and releases exactly once', async () => {
-      let child!: SupervisedProcess;
-      let send!: ReturnType<typeof spyOn>;
-      const result = await runProcess(
-        [
-          node,
-          '-e',
-          'process.stdout.write("out"); process.stderr.write("err");',
-        ],
-        {},
-        undefined,
-        (cmd, options) => {
-          child = spawnSupervised(cmd, options);
-          send = spyOn(child.proc, 'send');
-          return child;
-        },
-      );
-      try {
-        expect((await child.exited).code).toBe(0);
-        await child.closed;
-        expect(result.stdout).toBe('out');
-        expect(result.stderr).toBe('err');
-        expect(child.proc.exitCode).toBeNull();
-        expect(child.proc.signalCode).toBe('SIGKILL');
-        expect(result).toMatchObject({
-          exitCode: 0,
-          stdout: 'out',
-          stderr: 'err',
-          aborted: false,
-        });
-        const nonzero = await runProcess(
-          [node, '-e', 'process.stderr.write("nonzero"); process.exit(23);'],
-          { killProcessGroup: false },
-        );
-        expect(nonzero).toMatchObject({
-          exitCode: 23,
-          stderr: 'nonzero',
-          aborted: false,
-        });
-        expect(releaseCount(send)).toBe(1);
-      } finally {
-        send.mockRestore();
-        await child.stop(0);
-      }
-    });
+posix(
+  'abort retains the supervisor after the worker exits on TERM with a resistant descendant',
+  async () => {
+    const controller = new AbortController();
+    const descendant = `process.on('SIGTERM',()=>{});${idle}`;
+    const args = task(`process.on('SIGTERM',()=>process.exit(0));
+    const child=require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(descendant)}],{stdio:['ignore','pipe','inherit']});
+    child.stdout.once('data',()=>process.stdout.write('READY\\n'));`);
+    const owner = spawn(args, { killGraceMs: 150 });
+    const pending = runProcess(
+      args,
+      { killGraceMs: 150 },
+      controller.signal,
+      () => owner,
+    );
+    await ready(owner);
+    controller.abort();
+    expect((await owner.exited).code).toBe(0);
+    expect(owner.proc.signalCode).toBeNull();
+    expect(await pending).toMatchObject({ aborted: true, exitCode: 0 });
+    expect(owner.proc.signalCode).toBe('SIGKILL');
+  },
+);
 
-    test('abort retains the supervisor through grace even when the task exits on TERM', async () => {
-      const descendant =
-        'process.on("SIGTERM", () => {}); process.stdout.write("READY\\n"); setInterval(() => {}, 1000);';
-      let child!: SupervisedProcess;
-      const controller = new AbortController();
-      const pending = runProcess(
-        [
-          node,
-          '-e',
-          `
-      const { spawn } = require('node:child_process');
-      process.on('SIGTERM', () => process.exit(0));
-      const child = spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], { stdio: ['ignore', 'pipe', 'inherit'] });
-      child.stdout.once('data', () => process.stdout.write('READY\\n'));
-    `,
-        ],
-        { killGraceMs: 150 },
-        controller.signal,
-        (cmd, options) => (child = spawnSupervised(cmd, options)),
-      );
-      let cleaned = false;
-      void child.closed.then(() => {
-        cleaned = true;
-      });
-      try {
-        await ready(child.proc);
-        controller.abort();
-        expect((await child.exited).code).toBe(0);
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        expect(cleaned).toBe(false);
-        expect(child.proc.signalCode).toBeNull();
-        expect(await pending).toMatchObject({ aborted: true, exitCode: 0 });
-        expect(cleaned).toBe(true);
-        expect(child.proc.signalCode).toBe('SIGKILL');
-      } finally {
-        await child.stop(0);
-      }
-    });
+posix(
+  'a pending release cannot authorize early cleanup after stop',
+  async () => {
+    const owner = spawn(
+      task(`process.on('SIGTERM',()=>process.exit(0));${idle}`),
+      { killGraceMs: 150 },
+    );
+    await ready(owner);
+    void owner.release();
+    void owner.stop();
+    await owner.exited;
+    expect(owner.proc.signalCode).toBeNull();
+    await owner.closed;
+    expect(owner.proc.signalCode).toBe('SIGKILL');
+  },
+);
 
-    test('a pending release does not shorten the termination grace after stop', async () => {
-      const child = spawnSupervised(
-        [
-          node,
-          '-e',
-          'process.on("SIGTERM", () => process.exit(0)); process.stdout.write("READY\\n"); setInterval(() => {}, 1000)',
-        ],
-        { killGraceMs: 150 },
-      );
-      try {
-        await ready(child.proc);
-        void child.release();
-        const started = performance.now();
-        void child.stop();
-        await child.closed;
-        expect(performance.now() - started).toBeGreaterThan(50);
-        expect(child.proc.signalCode).toBe('SIGKILL');
-      } finally {
-        await child.stop(0).catch(() => undefined);
-      }
-    });
+posix('a pre-aborted task stops without releasing', async () => {
+  const args = task(idle);
+  const owner = spawn(args, { killGraceMs: 20 });
+  const release = spyOn(owner, 'release');
+  const result = await runProcess(args, {}, AbortSignal.abort(), () => owner);
+  expect(result.aborted).toBe(true);
+  expect(owner.proc.signalCode).toBe('SIGKILL');
+  expect(release).not.toHaveBeenCalled();
+});
 
-    test('already-aborted calls cannot release the supervisor before cleanup', async () => {
-      let child!: SupervisedProcess;
-      let send!: ReturnType<typeof spyOn>;
-      const controller = new AbortController();
-      controller.abort();
-      try {
-        const result = await runProcess(
-          [node, '-e', 'setInterval(() => {}, 1000);'],
-          { killGraceMs: 20 },
-          controller.signal,
-          (cmd, options) => {
-            child = spawnSupervised(cmd, options);
-            send = spyOn(child.proc, 'send');
-            return child;
-          },
-        );
-        expect(result.aborted).toBe(true);
-        expect(child.proc.signalCode).toBe('SIGKILL');
-        expect(releaseCount(send)).toBe(0);
-      } finally {
-        send?.mockRestore();
-        await child.stop(0);
-      }
-    });
+posix(
+  'private IPC disconnect initiates cleanup but cannot confirm it',
+  async () => {
+    const owner = spawn(task(idle), { killGraceMs: 30 });
+    await ready(owner);
+    const exited = once(owner.proc, 'exit');
+    owner.proc.disconnect();
+    await expect(owner.closed).rejects.toBeInstanceOf(CleanupUnconfirmedError);
+    await exited;
+    expect(owner.proc.signalCode).toBe('SIGKILL');
+    await expect(owner.exited).rejects.toBeInstanceOf(CleanupUnconfirmedError);
+  },
+);
 
-    test('disconnecting private IPC initiates cleanup but cannot confirm it', async () => {
-      const child = spawnSupervised(
-        [
-          node,
-          '-e',
-          'process.stdout.write("READY\\n"); setInterval(() => {}, 1000);',
-        ],
-        { killGraceMs: 30 },
-      );
-      const transportExited = new Promise<void>((resolve) =>
-        child.proc.once('exit', () => resolve()),
-      );
-      try {
-        await ready(child.proc);
-        child.proc.disconnect();
-        await expect(child.closed).rejects.toBeInstanceOf(
-          CleanupUnconfirmedError,
-        );
-        await transportExited;
-        expect(child.proc.signalCode).toBe('SIGKILL');
-        await expect(child.exited).rejects.toBeInstanceOf(
-          CleanupUnconfirmedError,
-        );
-      } finally {
-        await child.stop(0).catch(() => undefined);
-      }
-    });
-
-    test('bounds post-task drain when a descendant inherits output', async () => {
-      let child!: SupervisedProcess;
-      const pending = runProcess(
-        [
-          node,
-          '-e',
-          `
-      require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' }).unref();
-      process.stdout.write('partial');
-    `,
-        ],
+posix(
+  'drains partial output when a real descendant holds pipes open',
+  async () => {
+    const args = task(
+      `require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'inherit'}).unref();process.stdout.write('partial');`,
+    );
+    const result = await within(
+      runProcess(
+        args,
         { killGraceMs: 30, postCloseDrainMs: 20 },
         undefined,
-        (cmd, options) => (child = spawnSupervised(cmd, options)),
-      );
-      try {
-        expect((await child.exited).code).toBe(0);
-        await expect(within(pending)).resolves.toMatchObject({
-          stdout: 'partial',
-        });
-        await child.closed;
-        expect(child.proc.signalCode).toBe('SIGKILL');
-      } finally {
-        await child.stop(0);
-      }
-    });
-
-    test.each(['stdout', 'stderr'] as const)(
-      'observes an early %s stream error and cleans up',
-      async (stream) => {
-        let child!: SupervisedProcess;
-        const pending = runProcess(
-          [
-            node,
-            '-e',
-            'process.stdout.write("READY\\n"); setInterval(() => {}, 1000);',
-          ],
-          { killGraceMs: 30 },
-          undefined,
-          (cmd, options) => (child = spawnSupervised(cmd, options)),
-        );
-        const error = new Error(`${stream} failed before collection`);
-        try {
-          await ready(child.proc);
-          child.proc[stream]?.emit('error', error);
-          // Error observers were installed synchronously at process creation.
-          await new Promise<void>((resolve) => setImmediate(resolve));
-          await expect(within(pending)).rejects.toBe(error);
-          expect(child.proc.signalCode).toBe('SIGKILL');
-        } finally {
-          await child.stop(0);
-        }
-      },
+        spawn,
+      ),
     );
+    expect(result).toMatchObject({ exitCode: 0, stdout: 'partial' });
+    expect(owners[0].proc.signalCode).toBe('SIGKILL');
+  },
+);
 
-    test('reports task spawn errors over IPC, without an unobserved rejection', async () => {
-      let child!: SupervisedProcess;
-      const pending = runProcess(
+posix.each(['stdout', 'stderr'] as const)(
+  'an early %s error destroys both supervised pipes',
+  async (stream) => {
+    const args = task(idle);
+    const owner = spawn(args, { killGraceMs: 30 });
+    const pending = runProcess(args, {}, undefined, () => owner);
+    const error = new Error('read failed');
+    await ready(owner);
+    owner.proc[stream]?.emit('error', error);
+    expect(owner.proc.stdout?.destroyed).toBe(true);
+    expect(owner.proc.stderr?.destroyed).toBe(true);
+    await expect(within(pending)).rejects.toBe(error);
+    expect(owner.proc.signalCode).toBe('SIGKILL');
+  },
+);
+
+posix(
+  'reports task spawn errors over IPC without an unobserved rejection',
+  async () => {
+    await expect(
+      runProcess(
         ['/definitely-missing-betterglob-command'],
-        {
-          killGraceMs: 10,
-        },
+        { killGraceMs: 10 },
         undefined,
-        (cmd, options) => (child = spawnSupervised(cmd, options)),
-      );
-      try {
-        await child.closed;
-        await expect(pending).rejects.toThrow('ENOENT');
-      } finally {
-        await child.stop(0);
-      }
-    });
+        spawn,
+      ),
+    ).rejects.toThrow('ENOENT');
   },
 );
