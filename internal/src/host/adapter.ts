@@ -1,4 +1,4 @@
-import { stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Plugin } from '@opencode/plugin';
 import type { Info } from '@opencode/plugin/promise/tool';
@@ -111,7 +111,15 @@ export function adaptTool(
               session,
               expand(String(ask.metadata.resolved_path)),
             );
-            const real = resource(session, String(ask.metadata.access_path));
+            const access = String(ask.metadata.access_path);
+            // A session opened through a junction can have a physical worktree.
+            const physical =
+              process.platform === 'win32' &&
+              !containsPath(session, access) &&
+              containsPath(project, access)
+                ? await realpath(session).catch(() => session)
+                : session;
+            const real = resource(physical, access);
             resources = lexical === real ? [lexical] : [lexical, real];
             save = ['*'];
           }

@@ -119,14 +119,13 @@ test('checks the real path as well as the lexical path for symlink reads', async
   const dir = temp();
   writeFileSync(path.join(dir, '.env'), 'SECRET=value');
   symlinkSync('.env', path.join(dir, 'visible.txt'));
-  const session =
-    process.platform === 'win32'
-      ? execFileSync(
-          'cmd.exe',
-          ['/d', '/u', '/c', 'for %I in (.) do @echo %~fsI'],
-          { cwd: dir, encoding: 'utf16le' },
-        ).trim()
-      : dir;
+  const short = (cwd: string) =>
+    execFileSync(
+      'cmd.exe',
+      ['/d', '/u', '/c', 'for %I in (.) do @echo %~fsI'],
+      { cwd, encoding: 'utf16le' },
+    ).trim();
+  const session = process.platform === 'win32' ? short(dir) : dir;
   const { tool, asks, toolCtx } = await registered(session, { project: dir });
   await tool.execute({ path: 'visible.txt' }, toolCtx);
   expect(asks).toMatchObject([
@@ -143,6 +142,17 @@ test('checks the real path as well as the lexical path for symlink reads', async
       other.toolCtx,
     );
     expect(other.asks).toMatchObject([{ action: 'read', resources: ['.env'] }]);
+
+    const workspace = path.join(temp(), 'Workspace Root');
+    symlinkSync(dir, workspace, 'junction');
+    const linked = await registered(workspace, { project: dir });
+    await linked.tool.execute(
+      { path: path.join(short(workspace), 'visible.txt') },
+      linked.toolCtx,
+    );
+    expect(linked.asks).toMatchObject([
+      { action: 'read', resources: ['visible.txt', '.env'] },
+    ]);
   }
 });
 

@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import type { ToolContext } from '@opencode-ai/plugin';
 
@@ -10,8 +10,17 @@ export type PermissionContext = ToolContext & {
 
 function longName(prefix: string, name: string): string {
   try {
-    if (!lstatSync(prefix).isSymbolicLink())
+    const entry = lstatSync(prefix, { bigint: true });
+    if (!entry.isSymbolicLink())
       return path.basename(realpathSync.native(prefix));
+    // realpath would replace a junction's name with its destination.
+    if (!entry.ino) return name;
+    const parent = path.dirname(prefix);
+    for (const item of readdirSync(parent, { withFileTypes: true })) {
+      if (!item.isSymbolicLink()) continue;
+      const link = lstatSync(path.join(parent, item.name), { bigint: true });
+      if (entry.ino === link.ino && entry.dev === link.dev) return item.name;
+    }
   } catch {
     // Missing or inaccessible prefixes keep their lexical spelling.
   }
