@@ -1,5 +1,11 @@
 import { afterEach, mock } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -21,7 +27,7 @@ export function createTempTracker(files: Record<string, string> = example) {
   function createDir(prefix = 'better-opencode') {
     const dir = mkdtempSync(path.join(tmpdir(), `${prefix}-`));
     dirs.push(dir);
-    return dir;
+    return realpathSync.native(dir);
   }
 
   function createRepo() {
