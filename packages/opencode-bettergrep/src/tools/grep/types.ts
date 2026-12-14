@@ -198,15 +198,17 @@ export interface RgEndEvent {
   };
 }
 
+interface RgDuration {
+  human?: string;
+  secs: number;
+  nanos: number;
+}
+
 export interface RgSummaryEvent {
   type: 'summary';
   data: {
-    elapsed_total?: {
-      human?: string;
-      secs: number;
-      nanos: number;
-    };
-    stats?: Record<string, unknown>;
+    elapsed_total?: RgDuration;
+    stats?: Record<string, unknown> & { elapsed?: RgDuration };
   };
 }
 

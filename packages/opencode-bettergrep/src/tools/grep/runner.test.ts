@@ -179,6 +179,9 @@ test('paths are reusable from a nested session without changing file identity', 
     expect(path.resolve(dir, file.file)).toBe(file.absolutePath);
 
   const other = path.join(temps.createRepo(), 'src');
+  const full = await run(dir, { paths: [dir, other], include: '/example.ts' });
+  expect(full.summary?.stats).toMatchObject({ searches: 2, matches: 4 });
+  expect(full.summary?.elapsedTotalHuman).toMatch(/^\d+\.\d{6}s$/);
   const paths = [dir, path.join(dir, 'example.ts'), other, sibling];
   const limited = await run(dir, {
     paths,
@@ -195,6 +198,7 @@ test('paths are reusable from a nested session without changing file identity', 
     path.join(other, 'example.ts'),
   ]);
   expect(limited).toMatchObject({ totalMatches: 3, limitReached: true });
+  expect(limited.summary).toBeUndefined();
   expect(limited.files[1].matches[0].after).toMatchObject([{ lineNumber: 2 }]);
   const spawn = runtime.spawnRipgrep;
   spyOn(runtime, 'spawnRipgrep')

@@ -35,6 +35,53 @@ interface InternalFileState extends GrepFileMatch {
 
 type ResolvedPathInfo = ReturnType<typeof buildPathFromBytes>;
 
+type Summary = RgSummaryEvent['data'];
+
+export interface RootHistory {
+  seen: Set<string>;
+  summaries: Summary[];
+}
+
+function addTime(times: Array<Summary['elapsed_total']>) {
+  let ns = 0;
+  for (const time of times) {
+    if (!time) return;
+    ns += time.secs * 1e9 + time.nanos;
+  }
+  if (!Number.isFinite(ns)) return;
+  return {
+    secs: Math.floor(ns / 1e9),
+    nanos: ns % 1e9,
+    human: `${(ns / 1e9).toFixed(6)}s`,
+  };
+}
+
+function summary({ elapsed_total: elapsed, stats }: Summary): GrepSummaryData {
+  return {
+    elapsedTotalMs:
+      elapsed && Math.round(elapsed.secs * 1000 + elapsed.nanos / 1e6),
+    elapsedTotalHuman: elapsed?.human,
+    stats,
+  };
+}
+
+export function sumSummaries(parts: Summary[]): GrepSummaryData | undefined {
+  // Round once after summing rg's nanoseconds, not once per short process.
+  const elapsed_total = addTime(parts.map((part) => part.elapsed_total));
+  if (!elapsed_total) return;
+  const totals: Record<string, number> = {};
+  for (const { stats } of parts) {
+    for (const [key, value] of Object.entries(stats ?? {})) {
+      if (typeof value === 'number') totals[key] = (totals[key] ?? 0) + value;
+    }
+  }
+  const elapsed = addTime(parts.map((part) => part.stats?.elapsed));
+  return summary({
+    elapsed_total,
+    stats: { ...totals, ...(elapsed && { elapsed }) },
+  });
+}
+
 function trimLineEnd(text: string): string {
   const normalized = normalizeDisplayText(text);
   return normalized.endsWith('\n') ? normalized.slice(0, -1) : normalized;
@@ -72,7 +119,7 @@ export class GrepAggregator {
       NormalizedGrepInput,
       'afterContext' | 'beforeContext' | 'cwd' | 'maxResults'
     >,
-    private readonly seen?: ReadonlySet<string>,
+    private readonly roots?: RootHistory,
   ) {}
 
   consume(event: RgJsonEvent): void {
@@ -82,7 +129,7 @@ export class GrepAggregator {
         const key =
           event.data.path && this.resolvePathInfo(event.data.path).pathKey;
         this.duplicate =
-          !!key && (this.files.has(key) || !!this.seen?.has(key));
+          !!key && (this.files.has(key) || !!this.roots?.seen.has(key));
         break;
       }
       case 'match':
@@ -92,7 +139,8 @@ export class GrepAggregator {
         if (!this.duplicate) this.consumeContext(event);
         break;
       case 'summary':
-        this.consumeSummary(event);
+        if (this.roots) this.roots.summaries.push(event.data);
+        else this.summary = summary(event.data);
         break;
       case 'end':
         this.consumeEnd(event);
@@ -250,18 +298,6 @@ export class GrepAggregator {
     ) {
       this.stopReady = true;
     }
-  }
-
-  private consumeSummary(event: RgSummaryEvent): void {
-    const elapsed = event.data.elapsed_total;
-    this.summary = {
-      elapsedTotalMs:
-        elapsed == null
-          ? undefined
-          : Math.round(elapsed.secs * 1000 + elapsed.nanos / 1_000_000),
-      elapsedTotalHuman: elapsed?.human,
-      stats: event.data.stats,
-    };
   }
 
   private getFileState(pathInfo: ResolvedPathInfo): InternalFileState {

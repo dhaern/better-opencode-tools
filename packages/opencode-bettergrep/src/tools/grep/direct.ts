@@ -1,4 +1,4 @@
-import { GrepAggregator } from './aggregate';
+import { GrepAggregator, type RootHistory, sumSummaries } from './aggregate';
 import { consumeRgJsonStream } from './json-stream';
 import type { ResolvedGrepCli } from './resolver';
 import {
@@ -61,7 +61,7 @@ export async function executeDirectMode(
   const execute = (
     invocation: RgInvocation,
     maxResults: number,
-    seen?: ReadonlySet<string>,
+    roots?: RootHistory,
   ) =>
     withRetry((timeoutMs) => {
       plan.invocations?.push(invocation);
@@ -71,7 +71,7 @@ export async function executeDirectMode(
         cli,
         invocation,
         spawn,
-        seen,
+        roots,
       );
     });
   if (plan.invocation) return execute(plan.invocation, input.maxResults);
@@ -81,7 +81,7 @@ export async function executeDirectMode(
     backend: cli.backend,
     invocations: plan.invocations,
   };
-  const seen = new Set<string>();
+  const roots: RootHistory = { seen: new Set(), summaries: [] };
   const failures = new Set<string>();
   for (const invocation of plan.roots()) {
     if (!result.command) Object.assign(result, invocation);
@@ -95,13 +95,13 @@ export async function executeDirectMode(
       input.outputMode === 'content' ? result.totalMatches : result.totalFiles;
     let part: GrepSearchResult;
     try {
-      part = await execute(invocation, input.maxResults - used, seen);
+      part = await execute(invocation, input.maxResults - used, roots);
     } catch (error) {
       stopPartialSearch(result, signal, error);
       break;
     }
     for (const file of part.files) {
-      seen.add(file.pathKey ?? file.absolutePath);
+      roots.seen.add(file.pathKey ?? file.absolutePath);
       result.files.push(file);
     }
     result.totalFiles = result.files.length;
@@ -121,6 +121,14 @@ export async function executeDirectMode(
     if (result.exitCode <= 1 && (part.exitCode !== 1 || !result.totalFiles))
       result.exitCode = part.exitCode;
   }
+  if (
+    !result.cancelled &&
+    !result.timedOut &&
+    roots.summaries.length &&
+    roots.summaries.length === plan.invocations.length
+  ) {
+    result.summary = sumSummaries(roots.summaries);
+  }
   if (failures.size) {
     if (result.error && !hasVisibleResults(result)) failures.add(result.error);
     const detail = [...failures].join('\n');
@@ -139,7 +147,7 @@ async function runRoot(
   cli: ResolvedGrepCli,
   invocation: RgInvocation,
   spawn: typeof spawnRipgrep,
-  seen?: ReadonlySet<string>,
+  roots?: RootHistory,
 ): Promise<GrepSearchResult> {
   const base: GrepSearchResult = {
     ...createEmptyResult(input, invocation.command),
@@ -153,7 +161,7 @@ async function runRoot(
 
   const aggregator =
     input.outputMode === 'content'
-      ? new GrepAggregator(input, seen)
+      ? new GrepAggregator(input, roots)
       : undefined;
   const execution = await runSearchProcess(
     { ...invocation, timeoutMs: input.timeoutMs },
@@ -172,7 +180,7 @@ async function runRoot(
       // rg already sorts before emitting NUL-delimited records.
       return collectFileEntries(
         proc,
-        { ...input, sortBy: 'none', seen },
+        { ...input, sortBy: 'none', seen: roots?.seen },
         stdout,
         input.outputMode === 'count' ? 'count' : 'files',
       );
