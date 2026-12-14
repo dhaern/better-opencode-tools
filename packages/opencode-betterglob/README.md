@@ -52,8 +52,9 @@ The default limit is deliberately low, so a broad pattern does not flood the
 conversation with paths. Raise `limit` when you need more.
 
 If the search finishes with no matches, betterglob returns `No files found`.
-On timeout, it returns any paths collected so far followed by
-`Search timed out before completing.`
+If a running search times out, betterglob returns the paths collected so far
+followed by `Search timed out before completing.` A timeout during preparation
+fails the call before the search starts.
 
 ## 🛡️ How it handles processes
 

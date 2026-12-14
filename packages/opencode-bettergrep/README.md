@@ -47,9 +47,10 @@ applies its own output truncation separately.
 | Limits   | `max_results` (500 by default, 5,000 at most), `max_count_per_file`, `timeout_ms` (80 s by default, 140 s at most).                                   |
 | Order    | `sort_by`: `none`, `path` or `mtime`, with `sort_order`.                                                                                              |
 
-The output and `search_truncated` report when a search reaches `max_results`,
-times out or is cancelled. Reaching `max_count_per_file` alone does not trigger
-a limit notice or set `search_truncated`.
+The output and `search_truncated` report when the global `max_results` budget
+stops or trims a search, or when the search times out or is cancelled. Reaching
+`max_count_per_file` alone does not trigger a limit notice or set
+`search_truncated`.
 
 ### Searching multiple roots
 
