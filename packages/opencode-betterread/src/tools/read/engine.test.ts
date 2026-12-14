@@ -238,24 +238,27 @@ test('syncs final metadata when numbering alone overflows the budget', async () 
 test('attaches audio and video by signature, not extension or container alone', async () => {
   const media = (header: string) =>
     read(file('sample.mp4', Buffer.from(header, 'latin1')));
-  const audio = await media('\0\0\0\x10ftypM4A ');
+  const audio = await media('\0\0\0\x10ftypM4A \0\0\0\0');
   expect(audio.metadata).toMatchObject({
     kind: 'audio',
     mime: 'audio/mp4',
-    size_bytes: 12,
+    size_bytes: 16,
   });
   expect(audio.attachments?.[0].url).toStartWith('data:audio/mp4;base64,');
   const video = await media('\x1aE\xdf\xa3B\x82\x84webm');
   expect(video.metadata.kind).toBe('video');
   expect(video.attachments?.[0].url).toStartWith('data:video/webm;base64,');
-  expect((await media('plain text')).metadata.kind).toBe('text');
+  const csv = await media('uid,ftype,size,path\n17,f,42,src/plugin.ts\n');
+  expect(csv.metadata.kind).toBe('text');
+  expect(csv.output).toContain('1: uid,ftype,size,path');
+  expect(csv.attachments).toBeUndefined();
   expect(
     sniffMime(Buffer.from('\x1aE\xdf\xa3B\x82\x88matroska', 'latin1')),
   ).toBeUndefined();
   expect(
     sniffMime(Buffer.from(`OggS${'\0'.repeat(24)}\x80theora`, 'latin1')),
   ).toBeUndefined();
-  expect(sniffMime(Buffer.from('\0\0\0\x10ftypavif'))).toBeUndefined();
+  expect(sniffMime(Buffer.from('\0\0\0\x10ftypavif\0\0\0\0'))).toBeUndefined();
   expect(sniffMime(Buffer.from([0xff, 0xfe, 0]))).toBeUndefined();
 });
 

@@ -159,7 +159,7 @@ export async function executeRead(input: {
     const { bytesRead } = await handle.read(sampleBuffer, 0, SAMPLE_BYTES, 0);
     signal?.throwIfAborted();
     const sample = sampleBuffer.subarray(0, bytesRead);
-    const mime = sniffMime(sample);
+    const mime = sniffMime(sample, handleStat.size);
 
     if (mime) {
       const bytes = await readBoundedBytes(

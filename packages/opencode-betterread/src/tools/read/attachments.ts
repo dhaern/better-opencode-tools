@@ -28,7 +28,10 @@ function startsWith(sample: Buffer, signature: string, at = 0): boolean {
   return sample.toString('latin1', at, at + signature.length) === signature;
 }
 
-export function sniffMime(sample: Buffer): string | undefined {
+export function sniffMime(
+  sample: Buffer,
+  fileSize = sample.length,
+): string | undefined {
   if (sample.subarray(0, 8).equals(PNG_SIGNATURE)) return 'image/png';
   if (sample[0] === 0xff && sample[1] === 0xd8 && sample[2] === 0xff) {
     return 'image/jpeg';
@@ -56,7 +59,14 @@ export function sniffMime(sample: Buffer): string | undefined {
   )
     return 'audio/aiff';
   if (sample.length >= 12 && startsWith(sample, 'ftyp', 4)) {
-    const brand = sample.toString('latin1', 8, 12);
+    // ftyp contains a major brand, a minor version and whole four-byte brands.
+    const size = sample.readUInt32BE(0);
+    const header = size === 1 ? 16 : 8;
+    if (sample.length < header + 4) return undefined;
+    const end =
+      size === 1 ? Number(sample.readBigUInt64BE(8)) : size || fileSize;
+    if (end < header + 8 || end > fileSize || end % 4 !== 0) return undefined;
+    const brand = sample.toString('latin1', header, header + 4);
     if (
       ['avif', 'avis', 'mif1', 'msf1', 'heic', 'heix', 'hevc', 'hevx'].includes(
         brand,
