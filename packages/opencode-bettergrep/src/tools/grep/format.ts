@@ -151,7 +151,13 @@ export function formatGrepResult(
 ): string {
   const lines: string[] = [];
 
-  if (result.error && result.totalMatches === 0 && result.totalFiles === 0) {
+  if (
+    result.error &&
+    !result.cancelled &&
+    !result.timedOut &&
+    result.totalMatches === 0 &&
+    result.totalFiles === 0
+  ) {
     lines.push('grep search failed.');
     appendSearchHeader(lines, input);
     lines.push('');

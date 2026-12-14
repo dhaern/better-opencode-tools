@@ -164,16 +164,27 @@ test('empty, stopped and incomplete searches parse as zero, not failures', () =>
     expect(parseGrepSummary(output)).toEqual({ matches: 0, files: 0 });
     if (overrides.timedOut)
       expect(output).toContain(`Timed out after ${input.timeoutMs}ms`);
+    if (overrides.cancelled) expect(output).toContain('Search was cancelled');
+    if (overrides.error)
+      expect(output).toContain(`Partial error: ${overrides.error}`);
   };
   empty({}, 'No matches found.');
   empty({ outputMode: 'files_with_matches' }, 'No files found.');
-  empty({ timedOut: true }, 'No visible results were collected');
+  empty(
+    { timedOut: true, error: 'spawn rg EMFILE' },
+    'No visible results were collected',
+  );
   empty(
     { timedOut: true, partialPhase: 'discovery', discoveredFiles: 3 },
     'Search stopped during mtime discovery',
   );
   empty(
-    { cancelled: true, partialPhase: 'replay', discoveredFiles: 2 },
+    {
+      cancelled: true,
+      error: 'spawn rg EMFILE',
+      partialPhase: 'replay',
+      discoveredFiles: 2,
+    },
     'Search stopped during mtime replay',
   );
   empty(
