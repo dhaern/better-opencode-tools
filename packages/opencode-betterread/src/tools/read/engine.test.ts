@@ -15,7 +15,7 @@ import {
 } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { imageDimensions, readBoundedBytes } from './attachments';
+import { imageDimensions, readBoundedBytes, sniffMime } from './attachments';
 import {
   ATTACHMENT_DATA_URL_NOTE,
   FAST_PATH_MAX_BYTES,
@@ -64,6 +64,33 @@ afterEach(async () => {
 });
 
 describe('executeRead', () => {
+  test('attaches audio and video by signature, not extension or container alone', async () => {
+    const directory = await createWorkspace();
+    const filePath = path.join(directory, 'sample.mp4');
+    const read = async (header: string) => {
+      await writeFile(filePath, header, 'latin1');
+      return executeRead({ args: { filePath }, directory });
+    };
+    const audio = await read('\0\0\0\x10ftypM4A ');
+    expect(audio.metadata).toMatchObject({
+      kind: 'audio',
+      mime: 'audio/mp4',
+      size_bytes: 12,
+    });
+    expect(audio.attachments?.[0].url).toStartWith('data:audio/mp4;base64,');
+    const video = await read('\x1aE\xdf\xa3B\x82\x84webm');
+    expect(video.metadata.kind).toBe('video');
+    expect(video.attachments?.[0].url).toStartWith('data:video/webm;base64,');
+    expect((await read('plain text')).metadata.kind).toBe('text');
+    expect(
+      sniffMime(Buffer.from('\x1aE\xdf\xa3B\x82\x88matroska', 'latin1')),
+    ).toBeUndefined();
+    expect(
+      sniffMime(Buffer.from(`OggS${'\0'.repeat(24)}\x80theora`, 'latin1')),
+    ).toBeUndefined();
+    expect(sniffMime(Buffer.from('\0\0\0\x10ftypavif'))).toBeUndefined();
+    expect(sniffMime(Buffer.from([0xff, 0xfe, 0]))).toBeUndefined();
+  });
   test('stops attachment reads immediately when aborted during the first read', async () => {
     const controller = new AbortController();
     let reads = 0;
