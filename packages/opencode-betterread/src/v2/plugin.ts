@@ -18,6 +18,13 @@ export const setup: Plugin.Plugin['setup'] = async (ctx) => {
     args: { path: filePath, ...args },
     description: READ_DESCRIPTION.replaceAll('filePath', 'path'),
     input: ({ path, ...rest }) => ({ ...rest, filePath: path }),
+    metadata(metadata) {
+      metadata.truncated = Boolean(
+        metadata.has_more ||
+          metadata.truncated_by_bytes ||
+          metadata.truncated_by_line_length,
+      );
+    },
   });
   await ctx.tool.transform((editor) => editor.add(adapted));
 };

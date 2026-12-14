@@ -1,3 +1,5 @@
+import { sanitizeTitle } from '@better-opencode/internal/host/title';
+
 interface ToolExecuteAfterInput {
   tool: string;
   args?: {
@@ -13,15 +15,6 @@ interface ToolExecuteAfterOutput {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
-}
-
-function sanitize(value: string, maxLength = 160): string {
-  const text = value
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return text.length <= maxLength ? text : `${text.slice(0, maxLength - 3)}...`;
 }
 
 // Text-level fallback used only when the authoritative metadata is missing
@@ -101,7 +94,7 @@ export function createGlobRenderMetadataHook() {
         typeof input.args?.pattern === 'string' &&
         input.args.pattern.length > 0
       ) {
-        output.title = sanitize(input.args.pattern);
+        output.title = sanitizeTitle(input.args.pattern);
       }
     },
   };

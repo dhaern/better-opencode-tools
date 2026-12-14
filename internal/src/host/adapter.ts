@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { Plugin } from '@opencode/plugin';
 import type { Info } from '@opencode/plugin/promise/tool';
 import { type ToolDefinition, tool } from '@opencode-ai/plugin';
+import { containsPath, slash } from './paths';
 
 type Options = {
   args?: ToolDefinition['args'];
@@ -13,18 +14,6 @@ type Options = {
 
 const json = (value: Record<string, unknown>): Record<string, unknown> =>
   JSON.parse(JSON.stringify(value));
-
-const slash = (value: string) => value.replaceAll('\\', '/');
-
-function contains(root: string, target: string): boolean {
-  const relative = path.relative(root, target);
-  return (
-    relative === '' ||
-    (relative !== '..' &&
-      !relative.startsWith(`..${path.sep}`) &&
-      !path.isAbsolute(relative))
-  );
-}
 
 async function projectRoot(directory: string): Promise<string> {
   for (let current = directory; ; current = path.dirname(current)) {
@@ -102,9 +91,9 @@ export function adaptTool(
           } else if (name === 'read' && ask.permission === 'read') {
             const resource = (absolute: string) => {
               const internal =
-                contains(directory, absolute) ||
+                containsPath(directory, absolute) ||
                 (worktree !== path.parse(worktree).root &&
-                  contains(worktree, absolute));
+                  containsPath(worktree, absolute));
               return slash(
                 internal ? path.relative(directory, absolute) || '.' : absolute,
               );
@@ -131,16 +120,8 @@ export function adaptTool(
       });
       const output = typeof result === 'string' ? result : result.output;
       const metadata = typeof result === 'string' ? {} : { ...result.metadata };
+      delete metadata.truncated;
       options.metadata?.(metadata, output);
-      if (name === 'read') {
-        metadata.truncated = Boolean(
-          metadata.has_more ||
-            metadata.truncated_by_bytes ||
-            metadata.truncated_by_line_length,
-        );
-      } else {
-        delete metadata.truncated;
-      }
       const attachments =
         typeof result === 'string' ? undefined : result.attachments;
       return {

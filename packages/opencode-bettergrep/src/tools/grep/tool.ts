@@ -1,9 +1,12 @@
 import {
+  emitMetadataSafely,
+  resolveOpenCodeEffect,
+} from '@better-opencode/internal/host/effects';
+import {
   type PluginInput,
   type ToolDefinition,
   tool,
 } from '@opencode-ai/plugin';
-import { runOpenCodeSideEffect } from '../../utils/opencode-effects';
 import { GREP_DESCRIPTION, GREP_TOOL_ID } from './constants';
 import { formatGrepResult } from './format';
 import {
@@ -153,23 +156,6 @@ function buildFailureMetadata(
   };
 }
 
-async function emitMetadataSafely(
-  ctx: {
-    metadata: (payload: {
-      title: string;
-      metadata: Record<string, unknown>;
-    }) => Promise<unknown> | unknown;
-  },
-  title: string,
-  metadata: Record<string, unknown>,
-): Promise<void> {
-  try {
-    await runOpenCodeSideEffect(ctx.metadata({ title, metadata }));
-  } catch {
-    // Metadata is best-effort.
-  }
-}
-
 export function createGrepTool(
   pluginCtx: PluginInput,
   options: CreateGrepToolOptions = {},
@@ -209,7 +195,7 @@ export function createGrepTool(
           externalSymlinks,
         );
 
-        await runOpenCodeSideEffect(
+        await resolveOpenCodeEffect(
           ctx.ask({
             permission: GREP_TOOL_ID,
             patterns: [normalized.pattern],

@@ -1,10 +1,10 @@
+import { resolveOpenCodeEffect } from '@better-opencode/internal/host/effects';
 import {
   type PluginInput,
   type ToolDefinition,
   tool,
 } from '@opencode-ai/plugin';
 import { raceSignal } from '../../utils/abort';
-import { runOpenCodeSideEffect } from '../../utils/tool-context';
 import { GLOB_DESCRIPTION, GLOB_TOOL_ID } from './constants';
 import { formatGlobResult } from './format';
 import { normalizeGlobInputAsync, resolveGlobScope } from './normalize';
@@ -61,7 +61,7 @@ export function createGlobTool(
 
         await raceAbort(
           () =>
-            runOpenCodeSideEffect(
+            resolveOpenCodeEffect(
               ctx.ask({
                 permission: GLOB_TOOL_ID,
                 patterns: [raw.pattern],

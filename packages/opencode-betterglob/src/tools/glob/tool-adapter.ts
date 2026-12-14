@@ -1,26 +1,24 @@
-import path from 'node:path';
-import type { ToolContext } from '@opencode-ai/plugin';
 import {
-  runBestEffortOpenCodeSideEffect,
-  runOpenCodeSideEffect,
-} from '../../utils/tool-context';
+  emitMetadataSafely,
+  resolveOpenCodeEffect,
+} from '@better-opencode/internal/host/effects';
+import {
+  containsPath,
+  isEffectiveBoundary,
+  slash,
+} from '@better-opencode/internal/host/paths';
+import type { ToolContext } from '@opencode-ai/plugin';
 import {
   DEFAULT_GLOB_LIMIT,
   DEFAULT_GLOB_TIMEOUT_MS,
   GLOB_TOOL_ID,
 } from './constants';
-import { containsPath } from './normalize';
 import { getRipgrepCacheDir } from './rg-cache';
 import type {
   GlobSearchResult,
   GlobToolInput,
   NormalizedGlobInput,
 } from './types';
-
-function isEffectiveBoundary(root: string): boolean {
-  const resolved = path.resolve(root);
-  return resolved !== path.parse(resolved).root;
-}
 
 function isInsideAllowedBoundary(input: {
   directory: string;
@@ -96,7 +94,7 @@ function askPermission(
   value: string,
   metadata: Record<string, unknown>,
 ): Promise<void> {
-  return runOpenCodeSideEffect(
+  return resolveOpenCodeEffect(
     ctx.ask({
       permission,
       patterns: [value],
@@ -109,7 +107,7 @@ function askPermission(
 export const permissionPath = (
   file: string,
   platform = process.platform,
-): string => (platform === 'win32' ? file.replaceAll('\\', '/') : file);
+): string => (platform === 'win32' ? slash(file) : file);
 
 export async function askExternalDirectory(
   ctx: AskContext,
@@ -159,11 +157,9 @@ export async function emit(
   name: string,
   metadata: Record<string, unknown>,
 ): Promise<void> {
-  const pending = Promise.resolve()
-    .then(() =>
-      runBestEffortOpenCodeSideEffect(ctx.metadata({ title: name, metadata })),
-    )
-    .catch(() => undefined);
+  const pending = Promise.resolve().then(() =>
+    emitMetadataSafely(ctx, name, metadata),
+  );
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([

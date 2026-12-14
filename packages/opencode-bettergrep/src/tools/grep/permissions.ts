@@ -1,24 +1,14 @@
 import { readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { resolveOpenCodeEffect } from '@better-opencode/internal/host/effects';
+import {
+  containsPath,
+  isEffectiveBoundary,
+  slash,
+} from '@better-opencode/internal/host/paths';
 import type { ToolContext } from '@opencode-ai/plugin';
-import { runOpenCodeSideEffect } from '../../utils/opencode-effects';
 import { createSearchAbortError } from './runtime';
 import type { NormalizedGrepInput } from './types';
-
-function contains(root: string, target: string): boolean {
-  const relative = path.relative(path.resolve(root), path.resolve(target));
-  return (
-    relative === '' ||
-    (relative !== '..' &&
-      !relative.startsWith(`..${path.sep}`) &&
-      !path.isAbsolute(relative))
-  );
-}
-
-function isEffectiveBoundary(root: string): boolean {
-  const resolved = path.resolve(root);
-  return resolved !== path.parse(resolved).root;
-}
 
 function isWithinProjectBoundary(
   directory: string,
@@ -26,8 +16,8 @@ function isWithinProjectBoundary(
   target: string,
 ): boolean {
   return (
-    (isEffectiveBoundary(directory) && contains(directory, target)) ||
-    (isEffectiveBoundary(worktree) && contains(worktree, target))
+    (isEffectiveBoundary(directory) && containsPath(directory, target)) ||
+    (isEffectiveBoundary(worktree) && containsPath(worktree, target))
   );
 }
 
@@ -168,7 +158,7 @@ export async function collectExternalSymlinkDestinations(
 
 function toExternalGlob(target: string, kind: 'directory' | 'file'): string {
   const parentDir = kind === 'directory' ? target : path.dirname(target);
-  const normalizedParent = parentDir.replaceAll('\\', '/');
+  const normalizedParent = slash(parentDir);
   return normalizedParent.endsWith('/')
     ? `${normalizedParent}*`
     : `${normalizedParent}/*`;
@@ -196,7 +186,7 @@ export async function askExternalDirectoryPermissions(
 
     seen.add(target);
     const glob = toExternalGlob(target, kind);
-    await runOpenCodeSideEffect(
+    await resolveOpenCodeEffect(
       ctx.ask({
         permission: 'external_directory',
         patterns: [glob],

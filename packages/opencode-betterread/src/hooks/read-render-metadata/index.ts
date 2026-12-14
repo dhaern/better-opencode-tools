@@ -1,3 +1,5 @@
+import { sanitizeTitle } from '@better-opencode/internal/host/title';
+
 interface ToolExecuteAfterInput {
   tool: string;
   sessionID?: string;
@@ -11,15 +13,6 @@ interface ToolExecuteAfterOutput {
   title?: unknown;
   metadata?: Record<string, unknown>;
   output?: unknown;
-}
-
-function sanitize(value: string, maxLength = 160): string {
-  const text = value
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return text.length <= maxLength ? text : `${text.slice(0, maxLength - 3)}...`;
 }
 
 // Last "N: " numbered content line actually present in the rendered output.
@@ -92,7 +85,7 @@ export function createReadRenderMetadataHook() {
       if (typeof input.args?.filePath !== 'string') return;
       if (input.args.filePath.length === 0) return;
 
-      output.title = sanitize(input.args.filePath);
+      output.title = sanitizeTitle(input.args.filePath);
     },
   };
 }

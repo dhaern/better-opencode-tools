@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { sanitizeTitle as formatTitle } from '@better-opencode/internal/host/title';
 import { MAX_LINE_LENGTH } from './constants';
 
 // Allow for CRLF collapsing two raw units into one visible unit.
@@ -80,15 +81,8 @@ export function normalizeDisplayText(value: string): string {
   return value.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 }
 
-export function sanitizeTitle(value: string, maxLength = 160): string {
-  const singleLine = escapeControlChars(
-    normalizeDisplayText(value).replace(/\s+/g, ' ').trim(),
-  );
-  if (singleLine.length <= maxLength) {
-    return singleLine;
-  }
-
-  return `${singleLine.slice(0, Math.max(1, maxLength - 3))}...`;
+export function sanitizeTitle(value: string, maxLength?: number): string {
+  return formatTitle(value, maxLength, escapeControlChars);
 }
 
 function escapeText(value: string, preserveNewlines: boolean): string {

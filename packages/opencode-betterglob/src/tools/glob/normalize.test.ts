@@ -2,12 +2,9 @@
 import { describe, expect, test } from 'bun:test';
 import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { containsPath } from '@better-opencode/internal/host/paths';
 import { DEFAULT_GLOB_LIMIT, DEFAULT_GLOB_TIMEOUT_MS } from './constants';
-import {
-  containsPath,
-  normalizeGlobInputAsync,
-  resolveGlobScope,
-} from './normalize';
+import { normalizeGlobInputAsync, resolveGlobScope } from './normalize';
 import { buildRgArgs } from './rg-args';
 import { createRepoContext, createTempTracker } from './test-helpers';
 

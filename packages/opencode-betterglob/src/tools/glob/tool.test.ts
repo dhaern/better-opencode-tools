@@ -3,8 +3,8 @@
 import { afterEach, describe, expect, jest, mock, test } from 'bun:test';
 import { symlinkSync } from 'node:fs';
 import path from 'node:path';
+import { resolveOpenCodeEffect } from '@better-opencode/internal/host/effects';
 import { Effect } from 'effect';
-import { resolveOpenCodeEffect } from '../../utils/tool-context';
 import { DEFAULT_GLOB_LIMIT, DEFAULT_GLOB_TIMEOUT_MS } from './constants';
 import { MAX_TIMEOUT_MS } from './normalize';
 import { getRipgrepCacheDir } from './rg-cache';

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
+import { resolveOpenCodeEffect } from '@better-opencode/internal/host/effects';
 import { Effect } from 'effect';
-import { resolveOpenCodeEffect } from './opencode-effects';
 
 test('resolves plain, promise, and Effect values with the bundled effect', async () => {
   expect(await resolveOpenCodeEffect(1)).toBe(1);
