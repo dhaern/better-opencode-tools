@@ -3,8 +3,8 @@ import { readBoundedBytes } from './attachments';
 import { MAX_PARSED_NOTEBOOK_BYTES } from './constants';
 import {
   LEGACY_OUTPUT_LIMITS,
+  lineWindow,
   type ReadOutputLimits,
-  selectBudgetedLines,
   splitLogicalLines,
 } from './limits';
 import { readTextWindow } from './text-reader';
@@ -67,23 +67,13 @@ export async function readNotebook(
         size,
       );
       const lines = notebookLines(raw.toString('utf8'));
-      const selection = selectBudgetedLines(
-        lines,
-        offset,
-        Math.min(limit, outputLimits.maxLines),
-        outputLimits.maxBytes,
-      );
+      const window = lineWindow(offset, limit, outputLimits);
+      for (let i = offset - 1; i < lines.length && !window.full; i++)
+        window.add(lines[i]);
       return {
         kind: 'notebook',
         mode: 'parsed',
-        content: selection.selected.join('\n'),
-        startLine: offset,
-        endLine: offset + selection.selected.length - 1,
-        totalLines: lines.length,
-        truncatedByBytes: selection.truncatedByBytes,
-        truncatedByLineLength: selection.truncatedByLineLength,
-        firstTruncatedLine: selection.firstTruncatedLine,
-        hasMore: selection.hasMore,
+        ...window.finish(lines.length),
       };
     } catch {
       signal?.throwIfAborted();

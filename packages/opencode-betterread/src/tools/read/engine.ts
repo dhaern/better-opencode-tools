@@ -14,7 +14,7 @@ import {
   MAX_EMBEDDED_ATTACHMENT_BYTES,
   SAMPLE_BYTES,
 } from './constants';
-import { formatDirectoryResult, readDirectory } from './directory-reader';
+import { readDirectory } from './directory-reader';
 import {
   buildDirectoryMetadata,
   buildImageMetadata,
@@ -132,7 +132,7 @@ export async function executeRead(input: {
       signal,
     );
     return done(
-      formatDirectoryResult(directory),
+      directory.formattedOutput,
       buildDirectoryMetadata(pathInfo, directory),
     );
   }

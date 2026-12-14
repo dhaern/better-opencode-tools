@@ -68,14 +68,14 @@ describe('readNotebook', () => {
     const result = await readSampleNotebook(filePath, 1, 2);
     expect(result.mode).toBe('parsed');
     expect(result.totalLines).toBe(1_048_554);
-    expect(result.content).toBe('# Cell 1 (code)\n');
+    expect(result.lines).toEqual(['# Cell 1 (code)', '']);
   });
 
   test('does not invent a phantom line for empty notebooks', async () => {
     const filePath = await createNotebookFile({ cells: [] });
     const result = await readSampleNotebook(filePath, 1, 10);
 
-    expect(result.content).toBe('');
+    expect(result.lines).toEqual([]);
     expect(result.mode).toBe('parsed');
     expect(result.totalLines).toBe(0);
     expect(result.startLine).toBe(1);
@@ -98,7 +98,7 @@ describe('readNotebook', () => {
     });
     const result = await readSampleNotebook(filePath, 1, 10);
 
-    expect(result.content).toBe(
+    expect(result.lines.join('\n')).toBe(
       '# Cell 1 (code)\n  alpha  \n\nbeta  \n\n# Cell 2 (markdown)\ngamma',
     );
     expect(result.totalLines).toBe(7);
@@ -120,9 +120,9 @@ describe('readNotebook', () => {
     expect(result.truncatedByBytes).toBe(true);
     expect(result.hasMore).toBe(true);
     expect(result.totalLines).toBe(61);
-    expect(Buffer.byteLength(result.content, 'utf8')).toBeLessThanOrEqual(
-      MAX_OUTPUT_BYTES,
-    );
+    expect(
+      Buffer.byteLength(result.lines.join('\n'), 'utf8'),
+    ).toBeLessThanOrEqual(MAX_OUTPUT_BYTES);
   });
 
   test('marks parsed notebook cells as truncated when a rendered line exceeds MAX_LINE_LENGTH', async () => {
@@ -137,7 +137,7 @@ describe('readNotebook', () => {
     const result = await readSampleNotebook(filePath, 1, 10);
 
     expect(result.mode).toBe('parsed');
-    expect(result.content).toContain('…');
+    expect(result.lines[1]).toContain('…');
     expect(result.truncatedByLineLength).toBe(true);
     expect(result.truncatedByBytes).toBe(false);
     expect(result.hasMore).toBe(false);
@@ -180,7 +180,7 @@ describe('readNotebook', () => {
 
     expect(result.kind).toBe('notebook');
     expect(result.mode).toBe('raw-fallback');
-    expect(result.content).toContain('{not valid json}');
+    expect(result.lines[0]).toContain('{not valid json}');
     expect(result.totalLines).toBeUndefined();
     expect(result.hasMore).toBe(true);
   });
@@ -191,7 +191,7 @@ describe('readNotebook', () => {
 
     expect(result.kind).toBe('notebook');
     expect(result.mode).toBe('raw-fallback');
-    expect(result.content).toContain('{not valid json');
+    expect(result.lines[0]).toContain('{not valid json');
   });
 
   test('falls back to raw text for valid JSON that is not a notebook', async () => {
@@ -200,7 +200,7 @@ describe('readNotebook', () => {
 
     expect(result.kind).toBe('notebook');
     expect(result.mode).toBe('raw-fallback');
-    expect(result.content).toContain('"hello"');
+    expect(result.lines[0]).toContain('"hello"');
   });
 
   test('restarts raw fallback from byte zero after a shared parse attempt', async () => {
@@ -216,7 +216,7 @@ describe('readNotebook', () => {
       );
 
       expect(result.mode).toBe('raw-fallback');
-      expect(result.content).toContain('"hello"');
+      expect(result.lines[0]).toContain('"hello"');
     } finally {
       await handle.close();
     }
@@ -227,7 +227,7 @@ describe('readNotebook', () => {
     const result = await readSampleNotebook(filePath, 1, 10);
 
     expect(result.mode).toBe('raw-fallback');
-    expect(result.content).toContain('42');
+    expect(result.lines[0]).toContain('42');
   });
 
   test('falls back to raw text when a cell type spans multiple lines', async () => {
@@ -243,7 +243,7 @@ describe('readNotebook', () => {
 
     expect(result.kind).toBe('notebook');
     expect(result.mode).toBe('raw-fallback');
-    expect(result.content).toContain('code');
+    expect(result.lines[0]).toContain('code');
   });
 
   test('supports CR-only line endings inside notebook cell sources', async () => {
@@ -257,7 +257,7 @@ describe('readNotebook', () => {
     });
     const result = await readSampleNotebook(filePath, 1, 10);
 
-    expect(result.content).toBe('# Cell 1 (code)\nalpha\nbeta');
+    expect(result.lines).toEqual(['# Cell 1 (code)', 'alpha', 'beta']);
     expect(result.totalLines).toBe(3);
   });
 });

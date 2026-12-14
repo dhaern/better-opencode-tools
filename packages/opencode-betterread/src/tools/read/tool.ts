@@ -98,18 +98,13 @@ export function createReadTool(pluginCtx: ReadToolContext): ToolDefinition {
 
       // executeRead opens the target once after the asks and verifies the
       // descriptor against the inspected identity (TOCTOU closes there).
-      const result = await executeRead({
+      return executeRead({
         args: normalized,
         directory,
         inspection,
         signal: ctx.abort,
         outputLimits: pluginCtx.readLimits?.() ?? hostOutputLimits(),
       });
-      return {
-        output: result.output,
-        metadata: result.metadata,
-        ...(result.attachments ? { attachments: result.attachments } : {}),
-      };
     },
   });
 }

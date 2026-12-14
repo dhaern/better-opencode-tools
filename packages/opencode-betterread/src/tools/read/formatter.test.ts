@@ -23,7 +23,7 @@ describe('formatTextResult', () => {
     const output = renderTextResult({
       kind: 'text',
       path: '/tmp/sample.txt',
-      content: 'alpha\n\n  beta  \n',
+      lines: ['alpha', '', '  beta  ', ''],
       startLine: 2,
       endLine: 5,
       totalLines: 5,
@@ -42,7 +42,7 @@ describe('formatTextResult', () => {
     const output = renderTextResult({
       kind: 'text',
       path: '/tmp/<unsafe>&name\nfile.txt',
-      content: '<literal>&content',
+      lines: ['<literal>&content'],
       startLine: 1,
       endLine: 1,
       totalLines: 1,
@@ -61,7 +61,7 @@ describe('formatTextResult', () => {
     const output = renderTextResult({
       kind: 'text',
       path: '/tmp/blank.txt',
-      content: '',
+      lines: [''],
       startLine: 4,
       endLine: 4,
       totalLines: 4,
@@ -76,12 +76,12 @@ describe('formatTextResult', () => {
 
   test('keeps the final formatted text output within the global byte budget', () => {
     const line = 'x'.repeat(120);
-    const content = Array.from({ length: 4096 }, () => line).join('\n');
+    const lines = Array.from({ length: 4096 }, () => line);
 
     const output = renderTextResult({
       kind: 'text',
       path: '/tmp/large.txt',
-      content,
+      lines,
       startLine: 1,
       endLine: 4096,
       totalLines: 4096,
@@ -101,7 +101,7 @@ describe('formatTextResult', () => {
     const result = {
       kind: 'text' as const,
       path: '/tmp/large.txt',
-      content: Array.from({ length: 4096 }, () => line).join('\n'),
+      lines: Array.from({ length: 4096 }, () => line),
       startLine: 1,
       endLine: 4096,
       totalLines: 4096,
@@ -131,7 +131,7 @@ describe('formatTextResult', () => {
     const result = {
       kind: 'text' as const,
       path: '/tmp/large-metadata.txt',
-      content: Array.from({ length: 4096 }, () => line).join('\n'),
+      lines: Array.from({ length: 4096 }, () => line),
       startLine: 1,
       endLine: 4096,
       totalLines: 4096,
@@ -158,7 +158,7 @@ describe('formatTextResult', () => {
     const result = {
       kind: 'text' as const,
       path: '/tmp/long-line.txt',
-      content: `${'x'.repeat(4096)}…`,
+      lines: [`${'x'.repeat(4096)}…`],
       startLine: 1,
       endLine: 1,
       totalLines: 1,
@@ -210,7 +210,7 @@ describe('formatTextResult', () => {
     const result = {
       kind: 'text' as const,
       path: '/tmp/edge.txt',
-      content: `${'x'.repeat(116)}\n${'y'.repeat(4096)}…`,
+      lines: ['x'.repeat(116), `${'y'.repeat(4096)}…`],
       startLine: 1,
       endLine: 2,
       totalLines: 2,

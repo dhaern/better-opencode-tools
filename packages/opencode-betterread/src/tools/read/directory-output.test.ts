@@ -1,7 +1,18 @@
 /// <reference types="bun-types" />
 import { describe, expect, test } from 'bun:test';
-import { buildDirectoryFooter, buildDirectoryOutput } from './directory-reader';
-import { escapeDirectoryEntry } from './formatter';
+import { buildDirectoryFooter } from './directory-reader';
+import { escapeDirectoryEntry, renderPage } from './formatter';
+import { LEGACY_OUTPUT_LIMITS } from './limits';
+
+function buildDirectoryOutput(path: string, entries: string[], footer: string) {
+  return renderPage(
+    path,
+    'directory',
+    entries.map(escapeDirectoryEntry),
+    () => footer,
+    LEGACY_OUTPUT_LIMITS,
+  ).output;
+}
 
 describe('escapeDirectoryEntry', () => {
   test('escapes newline characters in directory entry names', () => {

@@ -61,121 +61,93 @@ function formatFooter(
   return `(Showing lines ${start}-${end}. Use offset=${end + 1} to continue.)`;
 }
 
-function buildTextOutput(
-  result: TextReadResult | NotebookReadResult,
-  numberedLines: string[],
-  hasMore: boolean,
-  cappedByBudget: boolean,
-  truncatedLineShown: boolean,
-): string {
-  const end = result.startLine + numberedLines.length - 1;
-  return [
-    `<path>${escapeStructuredTagValue(result.path)}</path>`,
-    `<type>${result.kind === 'notebook' ? 'notebook' : 'file'}</type>`,
-    numberedLines.length === 0
-      ? '<content>\n</content>'
-      : `<content>\n${numberedLines.join('\n')}\n</content>`,
-    formatFooter(result.startLine, end, result.totalLines, hasMore),
-    ...(truncatedLineShown ? [LINE_TRUNCATED_NOTE] : []),
-    ...(cappedByBudget ? [OUTPUT_CAPPED_NOTE] : []),
-  ].join('\n');
+// A complete page can fit even when its shorter prefix with a cap note would not.
+export function renderPage(
+  displayPath: string,
+  type: 'file' | 'notebook' | 'directory',
+  lines: string[],
+  footer: (count: number, capped: boolean) => string,
+  { maxBytes, maxLines }: ReadOutputLimits,
+) {
+  const directory = type === 'directory';
+  const tag = directory ? 'entries' : 'content';
+  const header = `<path>${escapeStructuredTagValue(displayPath)}</path>\n<type>${type}</type>\n<${tag}>\n`;
+  const close = `</${tag}>\n`;
+  let chars = header.length + close.length;
+  let bytes = Buffer.byteLength(header) + close.length;
+  const fits = (count: number, tail: string) => {
+    // Directory listings keep a blank row even on an empty page.
+    const blank = Number(directory && count === 0);
+    return (
+      chars + blank + tail.length <= MAX_OUTPUT_CHARS &&
+      bytes + blank + tail.length <= Math.min(maxBytes, MAX_OUTPUT_BYTES) &&
+      4 + count + blank + tail.split('\n').length <= maxLines
+    );
+  };
+  let count = 0;
+  for (const line of lines) {
+    chars += line.length + 1;
+    bytes += Buffer.byteLength(line) + 1;
+    count++;
+    if (chars > MAX_OUTPUT_CHARS || bytes > maxBytes || count + 5 > maxLines)
+      break;
+  }
+  let tail = footer(count, false);
+  const capped =
+    (count > 0 || !directory) && (count < lines.length || !fits(count, tail));
+  if (capped) {
+    do {
+      if (count > 0) {
+        const line = lines[--count];
+        chars -= line.length + 1;
+        bytes -= Buffer.byteLength(line) + 1;
+      }
+      tail = footer(count, true);
+    } while (count > 0 && !fits(count, tail));
+  }
+  const visible = lines.slice(0, count);
+  const body = count || directory ? `${visible.join('\n')}\n` : '';
+  return { output: header + body + close + tail, visible, capped };
 }
 
-// Renders the reader window; when numbering and framing push it past the
-// output budget, walks line costs once and keeps the largest fitting prefix.
 export function renderTextResult(
   result: TextReadResult | NotebookReadResult,
   outputLimits: ReadOutputLimits = LEGACY_OUTPUT_LIMITS,
 ): RenderedTextResult {
-  const rawLines =
-    result.endLine < result.startLine ? [] : result.content.split('\n');
-  const numberedLines: string[] = [];
+  const { startLine, totalLines } = result;
   const truncatedLineShown = (count: number): boolean =>
     result.firstTruncatedLine === undefined
       ? result.truncatedByLineLength
-      : count > 0 && result.firstTruncatedLine <= result.startLine + count - 1;
-  const frame = `<path>${escapeStructuredTagValue(result.path)}</path>\n<type>${result.kind === 'notebook' ? 'notebook' : 'file'}</type>\n<content>\n</content>\n`;
-  const baseChars = frame.length;
-  const baseBytes = Buffer.byteLength(frame, 'utf8');
-  const maxBytes = Math.min(MAX_OUTPUT_BYTES, outputLimits.maxBytes);
-  const noteChars = 1 + LINE_TRUNCATED_NOTE.length;
-  const cappedFooterChars =
-    `(Showing lines ${result.startLine}-. Use offset= to continue.)\n${OUTPUT_CAPPED_NOTE}`
-      .length;
-  let endDigits = String(result.startLine).length;
-  let nextDigits = String(result.startLine + 1).length;
-  let endThreshold = 10 ** endDigits;
-  let nextThreshold = 10 ** nextDigits;
-  const emptyTail = `${formatFooter(result.startLine, result.startLine - 1, undefined, true)}${truncatedLineShown(0) ? `\n${LINE_TRUNCATED_NOTE}` : ''}\n${OUTPUT_CAPPED_NOTE}`;
-  let chars = 0;
-  let bytes = 0;
-  const asciiContent =
-    Buffer.byteLength(result.content, 'utf8') === result.content.length;
-  let selected = 0;
-  let checking =
-    baseChars + emptyTail.length <= MAX_OUTPUT_CHARS &&
-    baseBytes + emptyTail.length <= maxBytes &&
-    6 + (truncatedLineShown(0) ? 1 : 0) <= outputLimits.maxLines;
-  let fullTooLarge = false;
-  for (let index = 0; index < rawLines.length; index += 1) {
-    const line = `${result.startLine + index}: ${rawLines[index]}`;
-    numberedLines.push(line);
-    chars += line.length + 1;
-    bytes += (asciiContent ? line.length : Buffer.byteLength(line, 'utf8')) + 1;
-    if (baseChars + chars > MAX_OUTPUT_CHARS || baseBytes + bytes > maxBytes) {
-      fullTooLarge = true;
-      break;
-    }
-    if (!checking) continue;
-    const end = result.startLine + index;
-    if (end >= endThreshold) {
-      endDigits += 1;
-      endThreshold *= 10;
-    }
-    if (end + 1 >= nextThreshold) {
-      nextDigits += 1;
-      nextThreshold *= 10;
-    }
-    // The footer's numbers are the only variable-width part; all its bytes
-    // are ASCII, so the same exact cost applies to UTF-16 and UTF-8 budgets.
-    const footerCost =
-      cappedFooterChars +
-      endDigits +
-      nextDigits +
-      (truncatedLineShown(index + 1) ? noteChars : 0);
-    checking =
-      baseChars + chars + footerCost <= MAX_OUTPUT_CHARS &&
-      baseBytes + bytes + footerCost <= maxBytes &&
-      7 + index + (truncatedLineShown(index + 1) ? 1 : 0) <=
-        outputLimits.maxLines;
-    if (checking) selected = index + 1;
-  }
-  const fullTail = `${formatFooter(result.startLine, result.endLine, result.totalLines, result.hasMore)}${truncatedLineShown(rawLines.length) ? `\n${LINE_TRUNCATED_NOTE}` : ''}${result.truncatedByBytes ? `\n${OUTPUT_CAPPED_NOTE}` : ''}`;
-  const fullFits =
-    !fullTooLarge &&
-    baseChars + chars + fullTail.length <= MAX_OUTPUT_CHARS &&
-    baseBytes + bytes + fullTail.length <= maxBytes &&
-    4 + rawLines.length + fullTail.split('\n').length <= outputLimits.maxLines;
-  const count = fullFits ? numberedLines.length : selected;
-  const visible = numberedLines.slice(0, count);
-  const hasMore = fullFits ? result.hasMore : true;
-  const truncatedByBytes = fullFits ? result.truncatedByBytes : true;
-  const truncatedByLineLength = truncatedLineShown(count);
+      : count > 0 && result.firstTruncatedLine < startLine + count;
+  const { output, visible, capped } = renderPage(
+    result.path,
+    result.kind === 'notebook' ? 'notebook' : 'file',
+    result.lines.map((line, i) => `${startLine + i}: ${line}`),
+    (count, trimmed) =>
+      [
+        formatFooter(
+          startLine,
+          startLine + count - 1,
+          totalLines,
+          trimmed || result.hasMore,
+        ),
+        ...(truncatedLineShown(count) ? [LINE_TRUNCATED_NOTE] : []),
+        ...(trimmed || result.truncatedByBytes ? [OUTPUT_CAPPED_NOTE] : []),
+      ].join('\n'),
+    outputLimits,
+  );
+  const hasMore = capped || result.hasMore;
+  const truncatedByBytes = capped || result.truncatedByBytes;
+  const truncatedByLineLength = truncatedLineShown(visible.length);
   return {
-    startLine: result.startLine,
-    output: buildTextOutput(
-      result,
-      visible,
-      hasMore,
-      truncatedByBytes,
-      truncatedByLineLength,
-    ),
+    startLine,
+    output,
     preview: visible.slice(0, 20).join('\n'),
     truncated: hasMore || truncatedByBytes || truncatedByLineLength,
     hasMore,
     truncatedByBytes,
     truncatedByLineLength,
-    endLine: fullFits ? result.endLine : result.startLine + count - 1,
+    endLine: startLine + visible.length - 1,
   };
 }
 

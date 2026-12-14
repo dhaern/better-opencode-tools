@@ -6,12 +6,7 @@ import {
   MAX_OUTPUT_CHARS,
   OUTPUT_CAPPED_NOTE,
 } from './constants';
-import {
-  buildDirectoryFooter,
-  buildDirectoryOutput,
-  formatDirectoryResult,
-  readDirectory,
-} from './directory-reader';
+import { buildDirectoryFooter, readDirectory } from './directory-reader';
 import { renderTextResult } from './formatter';
 
 const text = (
@@ -21,7 +16,7 @@ const text = (
 ) => ({
   kind: 'text' as const,
   path: '/tmp/boundary.txt',
-  content,
+  lines: content.split('\n'),
   startLine,
   endLine: startLine + content.split('\n').length - 1,
   totalLines: undefined,
@@ -91,7 +86,7 @@ describe('exact text footer boundaries', () => {
     const overhead = Buffer.byteLength(renderTextResult(base).output);
     const byteCount = MAX_OUTPUT_BYTES + 1 - overhead;
     const content = `${'€'.repeat(Math.floor(byteCount / 3))}${'a'.repeat(byteCount % 3)}`;
-    const rendered = renderTextResult({ ...base, content });
+    const rendered = renderTextResult({ ...base, lines: [content] });
     expect(rendered.hasMore).toBe(true);
     expect(rendered.truncatedByBytes).toBe(true);
     expect(Buffer.byteLength(rendered.output)).toBeLessThanOrEqual(
@@ -105,7 +100,7 @@ const dirent = { isDirectory: () => false, isSymbolicLink: () => false } as any;
 async function readEntries(names: string[]) {
   return readDirectory(directory, 1, 16384, {
     scanDirectoryEntries: async () => ({
-      entries: names.map((name) => ({ name, dirent })),
+      entries: names.map((name) => ({ name, ...dirent })),
       totalEntries: names.length,
       totalEntriesKnown: true,
     }),
@@ -121,21 +116,21 @@ describe('exact directory footer boundaries', () => {
       hasMore: false,
       truncatedByBytes: false,
     });
-    const empty = buildDirectoryOutput(directory, [''], footer);
+    const empty = `<path>${directory}</path>\n<type>directory</type>\n<entries>\n\n</entries>\n${footer}`;
     const name = 'a'.repeat(MAX_OUTPUT_CHARS - empty.length);
     const result = await readEntries([name]);
     expect(result.entries).toEqual([name]);
     expect(result.truncatedByBytes).toBe(false);
     expect(result.hasMore).toBe(false);
-    expect(formatDirectoryResult(result).length).toBe(MAX_OUTPUT_CHARS);
+    expect(result.formattedOutput.length).toBe(MAX_OUTPUT_CHARS);
   });
 
   test('caps a multibyte directory entry on bytes before characters', async () => {
     const result = await readEntries(['€'.repeat(200_000)]);
     expect(result.entries).toHaveLength(0);
     expect(result.truncatedByBytes).toBe(true);
-    expect(
-      Buffer.byteLength(formatDirectoryResult(result)),
-    ).toBeLessThanOrEqual(MAX_OUTPUT_BYTES);
+    expect(Buffer.byteLength(result.formattedOutput)).toBeLessThanOrEqual(
+      MAX_OUTPUT_BYTES,
+    );
   });
 });

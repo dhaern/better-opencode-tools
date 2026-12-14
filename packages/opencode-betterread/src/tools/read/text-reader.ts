@@ -1,10 +1,9 @@
 import type { FileHandle } from 'node:fs/promises';
 import { MAX_LINE_LENGTH } from './constants';
 import {
-  createOutputBudget,
   LEGACY_OUTPUT_LIMITS,
+  lineWindow,
   type ReadOutputLimits,
-  truncateLine,
 } from './limits';
 import type { TextReadResult } from './types';
 
@@ -33,48 +32,29 @@ export async function readTextWindow(
   signal?.throwIfAborted();
   const { size, countAll = false } = options;
   const outputLimits = options.outputLimits ?? LEGACY_OUTPUT_LIMITS;
-  const selected: string[] = [];
-  const budget = createOutputBudget(outputLimits.maxBytes);
+  const window = lineWindow(offset, limit, outputLimits);
   const buffer = Buffer.allocUnsafe(
     Math.min(CHUNK_BYTES, Math.max(size + 1, 64 * 1024)),
   );
-  let parts: Buffer[] = [];
+  const prefix = Buffer.allocUnsafe(MAX_LINE_BYTES);
   let partBytes = 0;
   let lines = 0;
   let lineOpen = false;
   let skipLF = false;
-  let closed = false;
-  let hasMore = false;
-  let truncatedByBytes = false;
-  let truncatedByLineLength = false;
-  let firstTruncatedLine: number | undefined;
   let position = 0;
 
   const finishLine = (): void => {
     lines += 1;
     lineOpen = false;
-    if (closed || lines < offset) return;
-    const bytes =
-      parts.length === 1 ? parts[0] : Buffer.concat(parts, partBytes);
-    const line = truncateLine(bytes.toString('utf8'));
-    parts = [];
+    if (lines < offset || window.full) return;
+    window.add(prefix.toString('utf8', 0, partBytes));
     partBytes = 0;
-    if (!budget.tryAdd(line.value)) {
-      truncatedByBytes = hasMore = closed = true;
-      return;
-    }
-    selected.push(line.value);
-    if (line.truncated) {
-      truncatedByLineLength = true;
-      firstTruncatedLine ??= lines;
-    }
-    if (selected.length >= Math.min(limit, outputLimits.maxLines))
-      closed = true;
   };
 
-  scan: for (;;) {
+  for (;;) {
     signal?.throwIfAborted();
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+    signal?.throwIfAborted();
     if (bytesRead === 0) break;
     position += bytesRead;
     const chunk = buffer.subarray(0, bytesRead);
@@ -86,9 +66,8 @@ export async function readTextWindow(
     let nextCR = -2;
     while (index < chunk.length) {
       // Any byte at a line start after the window closed proves more input.
-      if (closed && !lineOpen) {
-        hasMore = true;
-        if (!countAll) break scan;
+      if (!countAll && lines >= offset && window.full) {
+        return { kind: 'text', ...window.finish() };
       }
       if (nextLF !== -1 && nextLF < index) nextLF = chunk.indexOf(LF, index);
       if (nextCR !== -1 && nextCR < index) nextCR = chunk.indexOf(CR, index);
@@ -99,19 +78,10 @@ export async function readTextWindow(
             ? nextLF
             : Math.min(nextLF, nextCR);
       const end = brk === -1 ? chunk.length : brk;
-      const selecting = !closed && lines + 1 >= offset;
-      if (selecting && partBytes < MAX_LINE_BYTES) {
-        const piece = chunk.subarray(
-          index,
-          Math.min(end, index + MAX_LINE_BYTES - partBytes),
-        );
-        parts.push(piece);
-        partBytes += piece.length;
+      if (lines + 1 >= offset && !window.full && partBytes < MAX_LINE_BYTES) {
+        partBytes += chunk.copy(prefix, partBytes, index, end);
       }
       if (brk === -1) {
-        // The read buffer is reused: copy the open line's bytes out of it.
-        if (selecting && parts.length > 0)
-          parts.push(Buffer.from(parts.pop() as Buffer));
         lineOpen = true;
         break;
       }
@@ -123,17 +93,8 @@ export async function readTextWindow(
       }
     }
   }
-  if (lineOpen && !(closed && !countAll)) finishLine();
-
-  return {
-    kind: 'text',
-    content: selected.join('\n'),
-    startLine: offset,
-    endLine: offset + selected.length - 1,
-    totalLines: countAll || !hasMore ? lines : undefined,
-    truncatedByBytes,
-    truncatedByLineLength,
-    firstTruncatedLine,
-    hasMore,
-  };
+  if (lineOpen) finishLine();
+  const result = window.finish(lines);
+  if (!countAll && result.truncatedByBytes) result.totalLines = undefined;
+  return { kind: 'text', ...result };
 }

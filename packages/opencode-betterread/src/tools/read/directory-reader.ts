@@ -1,15 +1,11 @@
 import type { Dirent } from 'node:fs';
 import { opendir, stat } from 'node:fs/promises';
 import path from 'node:path';
-import {
-  MAX_OUTPUT_BYTES,
-  MAX_OUTPUT_CHARS,
-  OUTPUT_CAPPED_NOTE,
-} from './constants';
+import { OUTPUT_CAPPED_NOTE } from './constants';
 import {
   escapeDirectoryEntry,
   escapeStructuredSingleLineValue,
-  escapeStructuredTagValue,
+  renderPage,
 } from './formatter';
 import type { ReadOutputLimits } from './limits';
 import { getDirectoryLimit, LEGACY_OUTPUT_LIMITS } from './limits';
@@ -19,13 +15,8 @@ const MAX_DIRECTORY_SCAN_ENTRIES = 65_536;
 // Bound concurrent symlink stats so wide windows do not flood the thread pool.
 const STAT_BATCH_SIZE = 256;
 
-type ScannedDirectoryEntry = {
-  name: string;
-  dirent: Dirent;
-};
-
 type DirectoryScanResult = {
-  entries: ScannedDirectoryEntry[];
+  entries: Dirent[];
   totalEntries: number;
   totalEntriesKnown: boolean;
 };
@@ -50,14 +41,14 @@ async function scanDirectoryEntries(
 ): Promise<DirectoryScanResult> {
   signal?.throwIfAborted();
   const directory = await opendir(resolvedPath);
-  const entries: ScannedDirectoryEntry[] = [];
+  const entries: Dirent[] = [];
   let totalEntriesKnown = true;
   try {
     while (entries.length < MAX_DIRECTORY_SCAN_ENTRIES) {
       signal?.throwIfAborted();
       const entry = await directory.read();
       if (!entry) break;
-      entries.push({ name: entry.name, dirent: entry });
+      entries.push(entry);
     }
     if (entries.length === MAX_DIRECTORY_SCAN_ENTRIES)
       totalEntriesKnown = !(await directory.read());
@@ -72,10 +63,10 @@ async function scanDirectoryEntries(
 // visible window so the extra stat cost stays bounded.
 async function formatDirectoryEntry(
   resolvedPath: string,
-  entry: ScannedDirectoryEntry,
+  entry: Dirent,
 ): Promise<string> {
-  if (entry.dirent.isDirectory()) return `${entry.name}/`;
-  if (entry.dirent.isSymbolicLink()) {
+  if (entry.isDirectory()) return `${entry.name}/`;
+  if (entry.isSymbolicLink()) {
     try {
       if ((await stat(path.join(resolvedPath, entry.name))).isDirectory()) {
         return `${entry.name}/`;
@@ -115,92 +106,6 @@ export function buildDirectoryFooter(input: DirectoryFooterInput): string {
       ? `(No entries returned from a bounded directory scan of at least ${input.totalEntries} entries. Exact pagination beyond the first window is not supported; use a more specific path.)`
       : `(Showing entries ${range} of at least ${input.totalEntries} from a bounded directory scan. Exact pagination beyond the first window is not supported; use a more specific path.)`;
   return input.truncatedByBytes ? `${message}\n${OUTPUT_CAPPED_NOTE}` : message;
-}
-
-export function buildDirectoryOutput(
-  displayPath: string,
-  entries: string[],
-  footer: string,
-  escapedEntries = entries.map(escapeDirectoryEntry),
-): string {
-  return [
-    `<path>${escapeStructuredTagValue(displayPath)}</path>`,
-    '<type>directory</type>',
-    '<entries>',
-    escapedEntries.join('\n'),
-    '</entries>',
-    footer,
-  ].join('\n');
-}
-
-export function formatDirectoryResult(result: DirectoryReadResult): string {
-  if (result.formattedOutput !== undefined) return result.formattedOutput;
-  return buildDirectoryOutput(
-    result.path,
-    result.entries,
-    buildDirectoryFooter({
-      offset: result.offset,
-      entriesCount: result.entries.length,
-      totalEntries: result.totalEntries,
-      totalEntriesKnown: result.totalEntriesKnown,
-      hasMore: result.hasMore,
-      truncatedByBytes: result.truncatedByBytes,
-    }),
-  );
-}
-
-// Measure each escaped entry once. The full page uses its actual footer flags;
-// a shortened page uses the exact footer and truncation note for its count.
-function budgetedDirectoryEntries(
-  normalizedPath: string,
-  entries: string[],
-  buildFooter: (entriesCount: number, truncatedByBytes: boolean) => string,
-  outputLimits: ReadOutputLimits,
-): { selected: string[]; truncatedByBytes: boolean; formattedOutput: string } {
-  const frame = `<path>${escapeStructuredTagValue(normalizedPath)}</path>\n<type>directory</type>\n<entries>\n\n</entries>\n`;
-  let chars = frame.length;
-  let bytes = Buffer.byteLength(frame, 'utf8');
-  const maxBytes = Math.min(MAX_OUTPUT_BYTES, outputLimits.maxBytes);
-  const fits = (footer: string, count: number): boolean =>
-    chars + footer.length <= MAX_OUTPUT_CHARS &&
-    bytes + footer.length <= maxBytes &&
-    5 + Math.max(1, count) + (footer.includes('\n') ? 1 : 0) <=
-      outputLimits.maxLines;
-  let selectedCount = 0;
-  let checking = fits(buildFooter(0, true), 0);
-  const escapedEntries: string[] = [];
-  for (const entry of entries) {
-    const escaped = escapeDirectoryEntry(entry);
-    chars += escaped.length + (escapedEntries.length === 0 ? 0 : 1);
-    bytes +=
-      Buffer.byteLength(escaped, 'utf8') +
-      (escapedEntries.length === 0 ? 0 : 1);
-    escapedEntries.push(escaped);
-    if (
-      checking &&
-      fits(buildFooter(escapedEntries.length, true), escapedEntries.length)
-    ) {
-      selectedCount = escapedEntries.length;
-    } else {
-      checking = false;
-    }
-  }
-  const truncatedByBytes =
-    entries.length > 0 &&
-    !fits(buildFooter(entries.length, false), entries.length);
-  const selected = truncatedByBytes ? entries.slice(0, selectedCount) : entries;
-  return {
-    selected,
-    truncatedByBytes,
-    formattedOutput: buildDirectoryOutput(
-      normalizedPath,
-      selected,
-      buildFooter(selected.length, truncatedByBytes),
-      truncatedByBytes
-        ? escapedEntries.slice(0, selectedCount)
-        : escapedEntries,
-    ),
-  };
 }
 
 export async function readDirectory(
@@ -254,32 +159,32 @@ export async function readDirectory(
     !scan.totalEntriesKnown ||
     startIndex + count < scan.entries.length;
 
-  const { selected, truncatedByBytes, formattedOutput } =
-    budgetedDirectoryEntries(
-      normalizedPath,
-      visible,
-      (entriesCount, truncated) =>
-        buildDirectoryFooter({
-          offset,
-          entriesCount,
-          totalEntries: scan.totalEntries,
-          totalEntriesKnown: scan.totalEntriesKnown,
-          hasMore: hasMore(entriesCount, truncated),
-          truncatedByBytes: truncated,
-        }),
-      outputLimits,
-    );
+  const page = renderPage(
+    normalizedPath,
+    'directory',
+    visible.map(escapeDirectoryEntry),
+    (entriesCount, truncated) =>
+      buildDirectoryFooter({
+        offset,
+        entriesCount,
+        totalEntries: scan.totalEntries,
+        totalEntriesKnown: scan.totalEntriesKnown,
+        hasMore: hasMore(entriesCount, truncated),
+        truncatedByBytes: truncated,
+      }),
+    outputLimits,
+  );
 
   return {
     kind: 'directory',
     path: normalizedPath,
-    entries: selected,
+    entries: visible.slice(0, page.visible.length),
     offset,
     limit: directoryLimit,
     totalEntries: scan.totalEntries,
     totalEntriesKnown: scan.totalEntriesKnown,
-    hasMore: hasMore(selected.length, truncatedByBytes),
-    truncatedByBytes,
-    formattedOutput,
+    hasMore: hasMore(page.visible.length, page.capped),
+    truncatedByBytes: page.capped,
+    formattedOutput: page.output,
   };
 }

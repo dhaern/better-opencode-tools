@@ -11,19 +11,14 @@ const fileDirent = {
   isDirectory: () => false,
   isSymbolicLink: () => false,
 } as any;
-let boundedScanEntries:
-  | {
-      name: string;
-      dirent: typeof fileDirent;
-    }[]
-  | undefined;
+let boundedScanEntries: (typeof fileDirent)[] | undefined;
 
 function getBoundedScanEntries() {
   boundedScanEntries ??= Array.from(
     { length: BOUNDED_SCAN_ENTRY_COUNT },
     (_, index) => ({
       name: `entry-${String(BOUNDED_SCAN_ENTRY_COUNT - index - 1).padStart(5, '0')}.txt`,
-      dirent: fileDirent,
+      ...fileDirent,
     }),
   );
 
@@ -59,7 +54,7 @@ describe('readDirectory', () => {
       scanDirectoryEntries: async () => ({
         entries: names.map((name) => ({
           name,
-          dirent: fileDirent,
+          ...fileDirent,
         })),
         totalEntries: names.length,
         totalEntriesKnown: true,

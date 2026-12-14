@@ -104,7 +104,7 @@ describe('readTextWindow', () => {
     expect(result.startLine).toBe(2);
     expect(result.endLine).toBe(3);
     expect(result.totalLines).toBe(4);
-    expect(result.content).toBe('two\nthree');
+    expect(result.lines).toEqual(['two', 'three']);
     expect(result.hasMore).toBe(true);
   });
 
@@ -114,14 +114,14 @@ describe('readTextWindow', () => {
     expect(result.startLine).toBe(2);
     expect(result.endLine).toBe(2);
     expect(result.totalLines).toBe(2);
-    expect(result.content).toBe('two');
+    expect(result.lines).toEqual(['two']);
     expect(result.hasMore).toBe(false);
   });
 
   test('preserves blank lines and trailing spaces inside the selected window', async () => {
     const result = await readWindow(' alpha  \n\n beta  \n', 1, 3);
 
-    expect(result.content).toBe(' alpha  \n\n beta  ');
+    expect(result.lines).toEqual([' alpha  ', '', ' beta  ']);
     expect(result.endLine).toBe(3);
     expect(result.totalLines).toBe(3);
   });
@@ -129,7 +129,7 @@ describe('readTextWindow', () => {
   test('supports CR-only line endings in the fast path', async () => {
     const result = await readWindow('one\rtwo\rthree\r', 2, 2);
 
-    expect(result.content).toBe('two\nthree');
+    expect(result.lines).toEqual(['two', 'three']);
     expect(result.startLine).toBe(2);
     expect(result.endLine).toBe(3);
     expect(result.totalLines).toBe(3);
@@ -137,7 +137,7 @@ describe('readTextWindow', () => {
 
   test('truncates very long lines for model safety', async () => {
     const result = await readWindow(`${'x'.repeat(5000)}\n`, 1, 1);
-    const [line] = result.content.split('\n');
+    const [line] = result.lines;
 
     expect(line.length).toBeGreaterThan(4000);
     expect(line.endsWith('…')).toBe(true);
@@ -151,7 +151,7 @@ describe('readTextWindow', () => {
     const result = await readWindowFromFile(filePath, 120, 3);
     const filler = 'x'.repeat(2048);
 
-    expect(result.content.split('\n')).toEqual([
+    expect(result.lines).toEqual([
       `line-120:${filler}`,
       `line-121:${filler}`,
       `line-122:${filler}`,
@@ -167,7 +167,7 @@ describe('readTextWindow', () => {
       countAll: false,
     });
 
-    expect(result.content).toBe('two\nthree\nfour');
+    expect(result.lines).toEqual(['two', 'three', 'four']);
     expect(result.startLine).toBe(2);
     expect(result.endLine).toBe(4);
     expect(result.totalLines).toBe(4);
@@ -181,7 +181,7 @@ describe('readTextWindow', () => {
       1,
     );
 
-    expect(result.content).toBe(`${'x'.repeat(MAX_LINE_LENGTH)}…`);
+    expect(result.lines).toEqual([`${'x'.repeat(MAX_LINE_LENGTH)}…`]);
     expect(result.truncatedByLineLength).toBe(true);
     expect(result.hasMore).toBe(true);
     expect(result.totalLines).toBeUndefined();
@@ -208,14 +208,14 @@ describe('readTextWindow', () => {
           countAll: true,
           size,
         });
-        expect(all.content).toBe(
+        expect(all.lines.join('\n')).toBe(
           `a€\nb😀\n\n${'€'.repeat(MAX_LINE_LENGTH)}…\ntail`,
         );
         expect(all.totalLines).toBe(5);
         expect(all.truncatedByLineLength).toBe(true);
 
         const window = await readTextWindow(handle, 2, 2, { size });
-        expect(window.content).toBe('b😀\n');
+        expect(window.lines).toEqual(['b😀', '']);
         expect(window.hasMore).toBe(true);
         expect(window.totalLines).toBeUndefined();
       }
@@ -233,7 +233,7 @@ describe('readTextWindow', () => {
       const result = await readWindow(contents, total - 1, 5, {
         countAll: false,
       });
-      expect(result.content).toBe('\n');
+      expect(result.lines).toEqual(['', '']);
       expect(result.totalLines).toBe(total);
       expect(result.hasMore).toBe(false);
     }

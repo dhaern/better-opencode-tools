@@ -10,7 +10,7 @@ import path from 'node:path';
 import { createExecutionContext } from '@better-opencode/internal/test/host';
 import * as publicModule from '../../index';
 import { MAX_OUTPUT_BYTES, MAX_OUTPUT_CHARS } from './constants';
-import { formatDirectoryResult, readDirectory } from './directory-reader';
+import { readDirectory } from './directory-reader';
 import { executeRead } from './engine';
 import { buildDirectoryMetadata, renderTextResult } from './formatter';
 import { createOutputBudget } from './limits';
@@ -174,7 +174,7 @@ test('UTF-8 multibyte output obeys the byte budget independently of characters',
   const result = {
     kind: 'text' as const,
     path: '/tmp/multibyte.txt',
-    content: Array.from({ length: 50 }, () => '€'.repeat(4096)).join('\n'),
+    lines: Array.from({ length: 50 }, () => '€'.repeat(4096)),
     startLine: 1,
     endLine: 50,
     totalLines: 50,
@@ -200,7 +200,7 @@ test('a fully rendered text output fits when it equals the character cap', () =>
   const result = {
     kind: 'text' as const,
     path: '/tmp/exact-fit.txt',
-    content: '',
+    lines: [''],
     startLine: 1,
     endLine: 1,
     totalLines: 1,
@@ -211,7 +211,7 @@ test('a fully rendered text output fits when it equals the character cap', () =>
   const overhead = renderTextResult(result).output.length;
   const rendered = renderTextResult({
     ...result,
-    content: 'a'.repeat(MAX_OUTPUT_CHARS - overhead),
+    lines: ['a'.repeat(MAX_OUTPUT_CHARS - overhead)],
   });
   expect(rendered.output.length).toBe(MAX_OUTPUT_CHARS);
   expect(rendered.truncatedByBytes).toBe(false);
@@ -227,7 +227,7 @@ test('the exact continuation footer is included when selecting a line at 9 to 10
   const rendered = renderTextResult({
     kind: 'text',
     path: '/tmp/footer.txt',
-    content: `${first.map((line) => line.slice(3)).join('\n')}\n${ninth}\n${'b'.repeat(100)}`,
+    lines: [...first.map((line) => line.slice(3)), ninth, 'b'.repeat(100)],
     startLine: 1,
     endLine: 10,
     totalLines: 10,
@@ -241,13 +241,15 @@ test('the exact continuation footer is included when selecting a line at 9 to 10
 
 test('directory escaped names are budgeted before rendering', async () => {
   const directory = '/tmp/betterread-escaped-contract';
-  const entries = Array.from({ length: 3000 }, (_, index) => ({
-    name: `entry${index.toString().padStart(5, '0')}${'&< >\n'.repeat(15)}`,
-    dirent: {
-      isDirectory: () => false,
-      isSymbolicLink: () => false,
-    } as any,
-  }));
+  const entries = Array.from(
+    { length: 3000 },
+    (_, index) =>
+      ({
+        name: `entry${index.toString().padStart(5, '0')}${'&< >\n'.repeat(15)}`,
+        isDirectory: () => false,
+        isSymbolicLink: () => false,
+      }) as any,
+  );
   const result = await readDirectory(directory, 1, 4096, {
     scanDirectoryEntries: async () => ({
       entries,
@@ -255,7 +257,7 @@ test('directory escaped names are budgeted before rendering', async () => {
       totalEntriesKnown: true,
     }),
   });
-  const output = formatDirectoryResult(result);
+  const output = result.formattedOutput;
   expect(output.length).toBeLessThanOrEqual(MAX_OUTPUT_CHARS);
   expect(
     contract(output, buildDirectoryMetadata({ filePath: directory }, result)),
@@ -264,13 +266,15 @@ test('directory escaped names are budgeted before rendering', async () => {
 
 test('directory trim budgets the truncation note, not the full-page footer', async () => {
   const directory = '/tmp/betterread-note-contract';
-  const entries = Array.from({ length: 20000 }, (_, index) => ({
-    name: `n${index.toString().padStart(5, '0')}${'e'.repeat(14)}`,
-    dirent: {
-      isDirectory: () => false,
-      isSymbolicLink: () => false,
-    } as any,
-  }));
+  const entries = Array.from(
+    { length: 20000 },
+    (_, index) =>
+      ({
+        name: `n${index.toString().padStart(5, '0')}${'e'.repeat(14)}`,
+        isDirectory: () => false,
+        isSymbolicLink: () => false,
+      }) as any,
+  );
   const result = await readDirectory(directory, 1, 30000, {
     scanDirectoryEntries: async () => ({
       entries,
@@ -278,7 +282,7 @@ test('directory trim budgets the truncation note, not the full-page footer', asy
       totalEntriesKnown: true,
     }),
   });
-  const output = formatDirectoryResult(result);
+  const output = result.formattedOutput;
   expect(output.length).toBeLessThanOrEqual(MAX_OUTPUT_CHARS);
   expect(result.truncatedByBytes).toBe(true);
   expect(
@@ -310,7 +314,7 @@ posix(
         totalEntriesKnown: false,
       }),
     });
-    const output = formatDirectoryResult(bounded);
+    const output = bounded.formattedOutput;
     const metadata = buildDirectoryMetadata({ filePath: directory }, bounded);
     expect(contract(output, metadata)).toMatchSnapshot();
   },
