@@ -153,6 +153,11 @@ test('checks the real path as well as the lexical path for symlink reads', async
     expect(linked.asks).toMatchObject([
       { action: 'read', resources: ['visible.txt', '.env'] },
     ]);
+    linked.asks.length = 0;
+    await linked.tool.execute({ path: path.join(dir, '.env') }, linked.toolCtx);
+    expect(linked.asks).toMatchObject([
+      { action: 'read', resources: ['.env'] },
+    ]);
   }
 });
 

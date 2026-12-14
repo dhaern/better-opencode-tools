@@ -6,6 +6,7 @@ import { type ToolDefinition, tool } from '@opencode-ai/plugin';
 import {
   containsPath,
   createPathExpander,
+  isEffectiveBoundary,
   type PermissionContext,
   slash,
 } from './paths';
@@ -98,29 +99,25 @@ export function adaptTool(
           } else if (name === 'read' && ask.permission === 'read') {
             const session = expand(directory);
             const project = expand(worktree);
-            const resource = (base: string, absolute: string) => {
-              const internal =
-                containsPath(base, absolute) ||
-                (project !== path.parse(project).root &&
-                  containsPath(project, absolute));
-              return slash(
-                internal ? path.relative(base, absolute) || '.' : absolute,
-              );
-            };
-            const lexical = resource(
-              session,
+            let physical = process.platform === 'win32' ? undefined : session;
+            const unique = new Set<string>();
+            for (const file of [
               expand(String(ask.metadata.resolved_path)),
-            );
-            const access = String(ask.metadata.access_path);
-            // A session opened through a junction can have a physical worktree.
-            const physical =
-              process.platform === 'win32' &&
-              !containsPath(session, access) &&
-              containsPath(project, access)
-                ? await realpath(session).catch(() => session)
-                : session;
-            const real = resource(physical, access);
-            resources = lexical === real ? [lexical] : [lexical, real];
+              String(ask.metadata.access_path),
+            ]) {
+              let base: string | undefined;
+              if (containsPath(session, file)) base = session;
+              else if (
+                isEffectiveBoundary(project) &&
+                containsPath(project, file)
+              ) {
+                // Glob can return the physical path of a session opened through a junction.
+                physical ??= await realpath(session).catch(() => session);
+                base = physical;
+              }
+              unique.add(slash(base ? path.relative(base, file) || '.' : file));
+            }
+            resources = [...unique];
             save = ['*'];
           }
           await ctx.permission.assert({
