@@ -44,7 +44,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && bun build src/index.ts --outdir dist --target node --format esm --external effect --external which --external proper-lockfile && tsc --emitDeclarationOnly",
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && bun build src/index.ts --outdir dist --target node --format esm --external effect --external zod --external which --external proper-lockfile && tsc --emitDeclarationOnly && bun ../../scripts/bundle-v1-types.ts",
     "prepack": "bun run build",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
     "test": "bun test",
@@ -53,9 +53,11 @@
     "format": "biome format src package.json README.md biome.json tsconfig.json tsconfig.test.json --write"
   },
   "dependencies": {
+    "@opencode-ai/sdk": "1.19.6",
     "effect": "4.2.1",
     "proper-lockfile": "^4.1.2",
-    "which": "^7.0.0"
+    "which": "^7.0.0",
+    "zod": "4.1.8"
   },
   "peerDependencies": {
     "@opencode-ai/plugin": "^1.19.5",
