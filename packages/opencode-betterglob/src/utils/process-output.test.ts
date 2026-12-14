@@ -2,6 +2,7 @@ import { afterEach, expect, mock, spyOn, test } from 'bun:test';
 import type { ChildProcess } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { readFileSync, watch } from 'node:fs';
+import { createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { createTempTracker } from '@better-opencode/internal/test/workspace';
@@ -305,28 +306,47 @@ posix(
   },
 );
 
+// Only the TERM-resistant process holds this socket, independently of supervisor IPC.
+async function withResistantProcess(
+  check: (script: string, connected: Promise<Socket>) => Promise<void>,
+) {
+  const path = join(temps.createDir(), 'lifetime');
+  const connected = Promise.withResolvers<Socket>();
+  const server = createServer(connected.resolve);
+  try {
+    await once(server.listen(path), 'listening');
+    const script = `process.on('SIGTERM',()=>{});require('node:net').connect(${JSON.stringify(path)});`;
+    await check(script, connected.promise);
+  } finally {
+    server.close();
+    void connected.promise.then((socket) => socket.destroy());
+  }
+}
+
 posix(
   'abort retains the supervisor after the worker exits on TERM with a resistant descendant',
-  async () => {
-    const controller = new AbortController();
-    const descendant = `process.on('SIGTERM',()=>{});${idle}`;
-    const args = task(`process.on('SIGTERM',()=>process.exit(0));
-    const child=require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(descendant)}],{stdio:['ignore','pipe','inherit']});
-    child.stdout.once('data',()=>process.stdout.write('READY\\n'));`);
-    const owner = spawn(args, { killGraceMs: 150 });
-    const pending = runProcess(
-      args,
-      { killGraceMs: 150 },
-      controller.signal,
-      () => owner,
-    );
-    await ready(owner);
-    controller.abort();
-    expect((await owner.exited).code).toBe(0);
-    expect(owner.proc.signalCode).toBeNull();
-    expect(await pending).toMatchObject({ aborted: true, exitCode: 0 });
-    expect(owner.proc.signalCode).toBe('SIGKILL');
-  },
+  () =>
+    withResistantProcess(async (descendant, connected) => {
+      const controller = new AbortController();
+      const args = task(`process.on('SIGTERM',()=>process.exit(0));
+    require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(descendant)}],{stdio:'ignore'});`);
+      const owner = spawn(args, { killGraceMs: 150 });
+      const pending = runProcess(
+        args,
+        { killGraceMs: 150 },
+        controller.signal,
+        () => owner,
+      );
+      const socket = await connected;
+      const ended = once(socket.resume(), 'end');
+      controller.abort();
+      expect((await owner.exited).code).toBe(0);
+      expect(owner.proc.signalCode).toBeNull();
+      expect(socket.readableEnded).toBe(false);
+      expect(await pending).toMatchObject({ aborted: true, exitCode: 0 });
+      expect(owner.proc.signalCode).toBe('SIGKILL');
+      await ended;
+    }),
 );
 
 posix(
@@ -356,18 +376,17 @@ posix('a pre-aborted task stops without releasing', async () => {
   expect(release).not.toHaveBeenCalled();
 });
 
-posix(
-  'private IPC disconnect initiates cleanup but cannot confirm it',
-  async () => {
-    const owner = spawn(task(idle), { killGraceMs: 30 });
-    await ready(owner);
+posix('private IPC disconnect initiates cleanup but cannot confirm it', () =>
+  withResistantProcess(async (worker, connected) => {
+    const owner = spawn(task(worker), { killGraceMs: 30 });
+    const ended = once((await connected).resume(), 'end');
     const exited = once(owner.proc, 'exit');
     owner.proc.disconnect();
     await expect(owner.closed).rejects.toBeInstanceOf(CleanupUnconfirmedError);
-    await exited;
+    await Promise.all([exited, ended]);
     expect(owner.proc.signalCode).toBe('SIGKILL');
     await expect(owner.exited).rejects.toBeInstanceOf(CleanupUnconfirmedError);
-  },
+  }),
 );
 
 posix(
