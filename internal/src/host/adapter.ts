@@ -12,7 +12,7 @@ type Options = {
   metadata?: (metadata: Record<string, unknown>, output: string) => void;
 };
 
-const json = (value: Record<string, unknown>): Record<string, unknown> =>
+export const json = (value: Record<string, unknown>): Record<string, unknown> =>
   JSON.parse(JSON.stringify(value));
 
 async function projectRoot(directory: string): Promise<string> {
@@ -38,7 +38,7 @@ export function adaptTool(
   name: 'grep' | 'glob' | 'read',
   legacy: ToolDefinition,
   options: Options = {},
-): Info {
+) {
   const object = tool.schema.object(options.args ?? legacy.args);
   const standard = object['~standard'];
   const inputSchema = tool.schema.toJSONSchema(object, {
@@ -141,5 +141,5 @@ export function adaptTool(
         metadata: json(metadata),
       };
     },
-  };
+  } satisfies Info;
 }

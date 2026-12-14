@@ -36,6 +36,10 @@ test('exports the standalone plugin and asks for the exact relative resource', a
   const server = await api.default.server(plugin);
   expect(Object.keys(server)).toEqual(['config', 'tool', 'tool.execute.after']);
   expect(Object.keys(server.tool ?? {})).toEqual(['read']);
+  await expect(
+    tool.execute({ filePath: 'skill://guide/SKILL.md' }, ctx),
+  ).rejects.toThrow('skill:// is unavailable');
+  expect(ctx.ask).not.toHaveBeenCalled();
   const filePath = path.join(dir, 'src', 'example.ts');
   const result = await tool.execute({ filePath, offset: 2, limit: 1 }, ctx);
   expect(result).toMatchObject({

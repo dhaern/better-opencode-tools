@@ -29,6 +29,7 @@ export function createExecutionContext(
 
 type Ask = Parameters<Plugin.Context['permission']['assert']>[0];
 type HostOptions = {
+  get?: ToolEditor['get'];
   options?: Plugin.Context['options'];
   reject?: Error;
   project?: string;
@@ -39,7 +40,12 @@ export function testHost(plugin: Plugin.Plugin) {
 
   async function registered(
     directory: string,
-    { options = {}, reject, project = directory }: HostOptions = {},
+    {
+      options = {},
+      reject,
+      project = directory,
+      get = () => undefined,
+    }: HostOptions = {},
   ) {
     const asks: Ask[] = [];
     const progress: unknown[] = [];
@@ -55,9 +61,11 @@ export function testHost(plugin: Plugin.Plugin) {
         },
       },
       tool: {
-        transform: async (fn: (editor: Pick<ToolEditor, 'add'>) => void) => {
+        transform: async (
+          fn: (editor: Pick<ToolEditor, 'add' | 'get'>) => void,
+        ) => {
           transforms++;
-          fn({ add: (tool) => tools.push(tool) });
+          fn({ get, add: (tool) => tools.push(tool) });
         },
       },
     } as unknown as Plugin.Context);

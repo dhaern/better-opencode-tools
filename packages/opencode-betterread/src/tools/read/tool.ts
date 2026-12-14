@@ -52,6 +52,13 @@ export function createReadTool(pluginCtx: ReadToolContext): ToolDefinition {
     args: readArgsSchema as Parameters<typeof tool>[0]['args'],
     async execute(args, ctx) {
       ctx.abort?.throwIfAborted();
+      if (
+        typeof args.filePath === 'string' &&
+        args.filePath.startsWith('skill://')
+      )
+        throw new Error(
+          'skill:// is unavailable without a native virtual skill reader',
+        );
       const directory = ctx.directory ?? pluginCtx.directory;
       const permissionCtx = {
         ask: ctx.ask,

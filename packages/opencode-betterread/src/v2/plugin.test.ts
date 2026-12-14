@@ -2,12 +2,13 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { testHost } from '@better-opencode/internal/test/host';
+import { z } from 'zod';
 import plugin from '../index';
 
 const { temp, registered } = testHost(plugin);
 
 test('registers one direct tool with described JSON schema and defaults', async () => {
-  const { tool, transforms } = await registered(temp());
+  const { tool, transforms, toolCtx, asks } = await registered(temp());
   expect(transforms).toBe(1);
   expect(tool.name).toBe('read');
   expect(tool.options).toEqual({ codemode: false });
@@ -22,6 +23,55 @@ test('registers one direct tool with described JSON schema and defaults', async 
       .description,
   ).toContain('The path to the file');
   expect((await schema.validate({ path: 'sample.txt' })).value.offset).toBe(1);
+  await expect(
+    tool.execute({ path: 'skill://guide/' }, toolCtx),
+  ).rejects.toThrow('skill:// is unavailable');
+  expect(asks).toHaveLength(0);
+});
+
+test('passes virtual reads to the previous reader without local defaults, permissions or output', async () => {
+  const dir = temp();
+  writeFileSync(path.join(dir, 'sample.txt'), 'local');
+  const denied = new Error('denied by skill');
+  const content = [
+    {
+      type: 'file' as const,
+      mime: 'application/pdf',
+      uri: 'data:application/pdf;base64,JVBERg==',
+    },
+  ];
+  const request = { path: 'skill://guide/doc.pdf' };
+  const { tool, toolCtx, asks } = await registered(dir, {
+    get: (id) => ({
+      id,
+      name: id,
+      description: 'previous',
+      input: z.object({ path: z.string() }),
+      async execute(input, ctx) {
+        expect(id).toBe('read');
+        expect(ctx).toBe(toolCtx);
+        if (input.path === 'skill://denied') throw denied;
+        expect(input).toEqual(request);
+        return {
+          content,
+          output: { type: 'media' },
+          metadata: { truncated: true, empty: undefined },
+        };
+      },
+    }),
+  });
+  const { value } = await (tool.input as any)['~standard'].validate(request);
+  expect(await tool.execute(value, toolCtx)).toStrictEqual({
+    content,
+    metadata: { truncated: true },
+  });
+  expect(
+    await tool.execute({ path: 'skill://denied' }, toolCtx).catch((e) => e),
+  ).toBe(denied);
+  expect(asks).toHaveLength(0);
+  expect(
+    (await tool.execute({ path: 'sample.txt' }, toolCtx)).content,
+  ).toContain('1: local');
 });
 
 test('returns file parts and JSON-only metadata with boolean truncated', async () => {
