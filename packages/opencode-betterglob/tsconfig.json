@@ -4,6 +4,7 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "declaration": true,
+    "stripInternal": true,
     "declarationDir": "./dist",
     "emitDeclarationOnly": true,
     "strict": true,

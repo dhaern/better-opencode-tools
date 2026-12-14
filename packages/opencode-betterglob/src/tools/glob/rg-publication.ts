@@ -9,6 +9,7 @@ import {
   stat,
 } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import type { StagedBinary } from '@better-opencode/internal/rg/archive';
 import {
   InvalidCachedBinaryError,
   serializeMetadata,
@@ -79,15 +80,8 @@ async function withInstallLock<T>(
   }
 }
 
-export interface PublishStagedBinaryInput {
-  dir: string;
-  final: string;
-  metadata: string;
-  staged: string;
-  version: string;
-  assetName: string;
-  archiveSha256: string;
-  binarySha256: string;
+/** @internal */
+export interface PublishStagedBinaryInput extends StagedBinary {
   /** Test seam for exercising cancellation during the metadata write. */
   writeMetadata?: (file: string, contents: string) => Promise<void>;
   /** Test seam for deterministic lock compromise reporting. */
@@ -97,8 +91,8 @@ export interface PublishStagedBinaryInput {
 /**
  * Publishes a staged binary under the cross-process install lock. An
  * existing INVALID cache is repaired here — under the lock — instead of
- * being left behind to block publication. Exported for deterministic
- * concurrency/abort testing without network access.
+ * being left behind to block publication.
+ * @internal
  */
 export async function publishStagedBinary(
   input: PublishStagedBinaryInput,
