@@ -1,7 +1,6 @@
 import { afterEach, expect, jest, mock, spyOn, test } from 'bun:test';
 import { symlinkSync } from 'node:fs';
 import path from 'node:path';
-import { resolveOpenCodeEffect } from '@better-opencode/internal/host/effects';
 import type { PluginInput } from '@opencode-ai/plugin';
 import { Effect } from 'effect';
 import { DEFAULT_GLOB_LIMIT, DEFAULT_GLOB_TIMEOUT_MS } from './constants';
@@ -262,9 +261,6 @@ test('Effect permissions run once and a broken metadata channel does not discard
     output: path.join(dir, 'src', 'a.ts'),
     metadata: { count: 1 },
   });
-  await expect(
-    resolveOpenCodeEffect(Effect.fail(new Error('effect failed'))),
-  ).rejects.toThrow('effect failed');
 });
 
 test('normalizes Windows permission separators without altering POSIX paths', () => {

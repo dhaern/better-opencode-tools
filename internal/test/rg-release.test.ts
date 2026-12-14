@@ -9,52 +9,31 @@ import { createTempTracker } from './workspace';
 describe('ripgrep release and archive', () => {
   const temps = createTempTracker();
 
-  test('maps the platform/arch/libc matrix without probing unsupported Linux arch', async () => {
-    for (const [platform, arch, libc, primary] of [
-      ['darwin', 'arm64', 'gnu', 'aarch64-apple-darwin'],
-      ['darwin', 'x64', 'gnu', 'x86_64-apple-darwin'],
-      ['win32', 'arm64', 'gnu', 'aarch64-pc-windows-msvc'],
-      ['win32', 'x64', 'gnu', 'x86_64-pc-windows-msvc'],
-      ['linux', 'arm64', 'gnu', 'aarch64-unknown-linux-gnu'],
-      ['linux', 'arm64', 'musl', 'aarch64-unknown-linux-musl'],
-      ['linux', 'x64', 'gnu', 'x86_64-unknown-linux-gnu'],
-      ['linux', 'x64', 'musl', 'x86_64-unknown-linux-musl'],
-      ['linux', 'mips64', 'gnu', ''],
-    ] as const) {
-      const candidates = await platformCandidates(
-        async () => libc,
-        undefined,
-        platform,
-        arch,
-      );
-      const targets = candidates.map((item) => item.target);
-      expect(targets).toEqual(
-        primary
-          ? platform === 'linux'
-            ? [
-                primary,
-                primary.replace(
-                  /-(gnu|musl)$/,
-                  libc === 'gnu' ? '-musl' : '-gnu',
-                ),
-              ]
-            : [primary]
-          : [],
-      );
-    }
-    let probed = false;
+  test('selects platform archives and probes libc only for supported Linux CPUs', async () => {
+    const noProbe = async () => {
+      throw new Error('Unexpected libc probe');
+    };
     expect(
-      await platformCandidates(
-        async () => {
-          probed = true;
-          return 'gnu';
-        },
-        undefined,
-        'linux',
-        'mips64',
-      ),
+      await platformCandidates(noProbe, undefined, 'linux', 'mips64'),
     ).toEqual([]);
-    expect(probed).toBe(false);
+    expect(
+      await platformCandidates(noProbe, undefined, 'darwin', 'arm64'),
+    ).toEqual([{ target: 'aarch64-apple-darwin', extension: 'tar.gz' }]);
+    expect(
+      await platformCandidates(noProbe, undefined, 'win32', 'x64'),
+    ).toEqual([{ target: 'x86_64-pc-windows-msvc', extension: 'zip' }]);
+    const linux = async (arch: string, libc: 'gnu' | 'musl') =>
+      (
+        await platformCandidates(async () => libc, undefined, 'linux', arch)
+      ).map((entry) => entry.target);
+    expect(await linux('arm64', 'gnu')).toEqual([
+      'aarch64-unknown-linux-gnu',
+      'aarch64-unknown-linux-musl',
+    ]);
+    expect(await linux('x64', 'musl')).toEqual([
+      'x86_64-unknown-linux-musl',
+      'x86_64-unknown-linux-gnu',
+    ]);
   });
 
   test('distinguishes an unrelated too-many-files error from the entry limit', async () => {

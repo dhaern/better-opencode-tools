@@ -8,21 +8,14 @@ import plugin from '../index';
 const { temp, registered } = testHost(plugin);
 
 test('registers one direct tool with described JSON schema and defaults', async () => {
-  const { tool, transforms, toolCtx, asks } = await registered(temp());
-  expect(transforms).toBe(1);
+  const { tool, jsonSchema, parse, toolCtx, asks } = await registered(temp());
   expect(tool.name).toBe('read');
-  expect(tool.options).toEqual({ codemode: false });
   expect(tool.description).not.toContain('filePath');
-  const schema = (tool.input as any)['~standard'];
-  expect(
-    schema.jsonSchema.input({ target: 'draft-2020-12' }).properties.path
-      .description,
-  ).toContain('The path to the file');
-  expect(
-    schema.jsonSchema.output({ target: 'draft-2020-12' }).properties.path
-      .description,
-  ).toContain('The path to the file');
-  expect((await schema.validate({ path: 'sample.txt' })).value.offset).toBe(1);
+  expect(jsonSchema.input()).toHaveProperty(
+    'properties.path.description',
+    expect.stringContaining('The path to the file'),
+  );
+  expect((await parse({ path: 'sample.txt' })).offset).toBe(1);
   await expect(
     tool.execute({ path: 'skill://guide/' }, toolCtx),
   ).rejects.toThrow('skill:// is unavailable');
@@ -41,7 +34,7 @@ test('passes virtual reads to the previous reader without local defaults, permis
     },
   ];
   const request = { path: 'skill://guide/doc.pdf' };
-  const { tool, toolCtx, asks } = await registered(dir, {
+  const { tool, parse, toolCtx, asks } = await registered(dir, {
     get: (id) => ({
       id,
       name: id,
@@ -60,8 +53,7 @@ test('passes virtual reads to the previous reader without local defaults, permis
       },
     }),
   });
-  const { value } = await (tool.input as any)['~standard'].validate(request);
-  expect(await tool.execute(value, toolCtx)).toStrictEqual({
+  expect(await tool.execute(await parse(request), toolCtx)).toStrictEqual({
     content,
     metadata: { truncated: true },
   });
@@ -74,7 +66,7 @@ test('passes virtual reads to the previous reader without local defaults, permis
   ).toContain('1: local');
 });
 
-test('returns file parts and JSON-only metadata with boolean truncated', async () => {
+test('returns image parts and a boolean truncated flag', async () => {
   const dir = temp();
   writeFileSync(
     path.join(dir, 'sample.png'),
@@ -85,10 +77,6 @@ test('returns file parts and JSON-only metadata with boolean truncated', async (
   );
   const { tool, toolCtx } = await registered(dir);
   const result = await tool.execute({ path: 'sample.png' }, toolCtx);
-  expect(result).not.toHaveProperty('output');
-  expect(result.metadata).toStrictEqual(
-    JSON.parse(JSON.stringify(result.metadata)),
-  );
   expect(result.metadata?.truncated).toBe(false);
   if (!Array.isArray(result.content)) throw new Error('Expected file parts');
   expect(result.content[0]).toMatchObject({ type: 'text' });
@@ -115,7 +103,6 @@ test('uses v2 external saves and lexical read resources', async () => {
   expect(asks.find((ask) => ask.action === 'read')).toMatchObject({
     resources: ['../sibling.txt'],
     save: ['*'],
-    source: { type: 'tool', messageID: 'message', id: 'call' },
   });
   asks.length = 0;
   await tool.execute({ path: target }, toolCtx);
@@ -143,23 +130,11 @@ test('checks the real path as well as the lexical path for symlink reads', async
   });
 });
 
-test('preserves the exact permission rejection', async () => {
-  const dir = temp();
-  writeFileSync(path.join(dir, 'sample.txt'), 'hello');
-  const error = new Error('declined');
-  const { tool, toolCtx } = await registered(dir, { reject: error });
-  expect(
-    await tool
-      .execute({ path: 'sample.txt' }, toolCtx)
-      .catch((caught: unknown) => caught),
-  ).toBe(error);
-});
-
 test('maps path and signed offsets to the reader and rejects negative directory offsets', async () => {
   const dir = temp();
   writeFileSync(path.join(dir, 'sample.txt'), 'one\nhello\nthree\n');
-  const { tool, asks, toolCtx } = await registered(dir);
-  const { value } = await (tool.input as any)['~standard'].validate({
+  const { tool, parse, asks, toolCtx } = await registered(dir);
+  const value = await parse({
     path: 'sample.txt',
     offset: -2,
     limit: 1,

@@ -1,4 +1,4 @@
-import { mock } from 'bun:test';
+import { expect, mock } from 'bun:test';
 import type { Plugin } from '@opencode/plugin';
 import type {
   Info,
@@ -6,6 +6,7 @@ import type {
   ToolEditor,
 } from '@opencode/plugin/promise/tool';
 import type { ToolContext as V1Context } from '@opencode-ai/plugin';
+import type { adaptTool } from '../src/host/adapter';
 import { createTempTracker } from './workspace';
 
 export function createRepoContext(directory: string, worktree = directory) {
@@ -69,6 +70,18 @@ export function testHost(plugin: Plugin.Plugin) {
         },
       },
     } as unknown as Plugin.Context);
+    expect(transforms).toBe(1);
+    expect(tools).toHaveLength(1);
+    const [tool] = tools;
+    expect(tool.options).toEqual({ codemode: false });
+    const { validate, jsonSchema } = (
+      tool.input as ReturnType<typeof adaptTool>['input']
+    )['~standard'];
+    async function parse(input: unknown) {
+      const result = await validate(input);
+      if (result.issues) throw new Error(JSON.stringify(result.issues));
+      return result.value;
+    }
     const toolCtx = {
       sessionID: 'session',
       agent: 'agent',
@@ -79,7 +92,7 @@ export function testHost(plugin: Plugin.Plugin) {
         progress.push(value);
       },
     } as ToolContext;
-    return { tool: tools[0], asks, progress, toolCtx, transforms };
+    return { tool, jsonSchema, parse, asks, progress, toolCtx };
   }
 
   return { temp, registered };

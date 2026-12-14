@@ -1,124 +1,103 @@
 /// <reference types="bun-types" />
-import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterEach, expect, jest, spyOn, test } from 'bun:test';
 import * as childProcess from 'node:child_process';
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { once } from 'node:events';
+import { watch, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { createTempTracker, stubProcess } from '../tools/grep/test-helpers';
 import * as compat from './compat';
 import { extractZip, getZipExtractionSupportError } from './zip-extractor';
 
 const originalPath = process.env.PATH;
-const tempDirs: string[] = [];
+const { createDir } = createTempTracker();
 
 afterEach(() => {
   process.env.PATH = originalPath;
-  for (const directory of tempDirs.splice(0)) {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  jest.useRealTimers();
 });
 
-function createUnzipWrapper(script: string): {
-  archivePath: string;
-  destinationDir: string;
-  wrapperDir: string;
-} {
-  const wrapperDir = mkdtempSync(
-    path.join(tmpdir(), 'opencode-bettergrep-unzip-'),
-  );
-  tempDirs.push(wrapperDir);
-  const wrapperPath = path.join(wrapperDir, 'unzip');
-  writeFileSync(wrapperPath, `#!/bin/sh\n${script}\n`);
-  chmodSync(wrapperPath, 0o755);
-  const destinationDir = path.join(wrapperDir, 'destination');
-  mkdirSync(destinationDir);
-
-  return {
-    archivePath: path.join(wrapperDir, 'archive.zip'),
-    destinationDir,
-    wrapperDir,
-  };
-}
-
-describe('utils/zip-extractor process lifetime', () => {
-  test.skipIf(process.platform !== 'win32')(
-    'uses System32 tar for the probe and extraction',
-    async () => {
-      const root = process.env.SystemRoot;
-      const probe = spyOn(childProcess, 'spawnSync');
-      const spawn = spyOn(compat, 'crossSpawn').mockReturnValue({
-        stderr: async () => '',
-        exited: Promise.resolve(0),
-      } as never);
-      try {
-        expect(getZipExtractionSupportError()).toBeUndefined();
-        await extractZip('archive.zip', 'destination');
-        const tar = path.join(
-          process.env.SystemRoot as string,
-          'System32',
-          'tar.exe',
-        );
-        expect(probe.mock.calls[0]?.[0]).toBe(tar);
-        expect(spawn.mock.calls[0]?.[0][0]).toBe(tar);
-        delete process.env.SystemRoot;
-        probe.mockReturnValue({ status: 0 } as never);
-        expect(getZipExtractionSupportError()).toBeUndefined();
-        await extractZip('archive.zip', 'destination');
-        expect(probe.mock.calls.slice(1).map(([command]) => command)).toEqual([
-          'where',
-          'pwsh',
-          'where',
-        ]);
-        expect(spawn.mock.calls[1]?.[0][0]).toBe('pwsh');
-      } finally {
-        if (root === undefined) delete process.env.SystemRoot;
-        else process.env.SystemRoot = root;
-        probe.mockRestore();
-        spawn.mockRestore();
-      }
-    },
-  );
-
-  test('does not reject a healthy extraction that exceeds cleanup grace', async () => {
-    if (process.platform === 'win32') return;
-
-    const { archivePath, destinationDir, wrapperDir } =
-      createUnzipWrapper('sleep 0.05\nexit 0');
-    process.env.PATH = `${wrapperDir}:${originalPath ?? ''}`;
-
-    await extractZip(archivePath, destinationDir);
-  });
-
-  test('aborting extraction terminates and bounds a stubborn extractor', async () => {
-    if (process.platform === 'win32') return;
-
-    const { archivePath, destinationDir, wrapperDir } = createUnzipWrapper(
-      'trap "" TERM\nsleep 1\nexit 0',
-    );
-    process.env.PATH = `${wrapperDir}:${originalPath ?? ''}`;
-    const controller = new AbortController();
-    const started = Date.now();
-    const extraction = extractZip(
-      archivePath,
-      destinationDir,
-      controller.signal,
-    );
-    setTimeout(() => controller.abort(), 25);
-
-    let error: unknown;
+test.skipIf(process.platform !== 'win32')(
+  'uses System32 tar for the probe and extraction',
+  async () => {
+    const root = process.env.SystemRoot;
+    const probe = spyOn(childProcess, 'spawnSync');
+    const spawn = spyOn(compat, 'crossSpawn').mockReturnValue({
+      stderr: async () => '',
+      exited: Promise.resolve(0),
+    } as never);
     try {
-      await extraction;
-    } catch (caught) {
-      error = caught;
+      expect(getZipExtractionSupportError()).toBeUndefined();
+      await extractZip('archive.zip', 'destination');
+      const tar = path.join(
+        process.env.SystemRoot as string,
+        'System32',
+        'tar.exe',
+      );
+      expect(probe.mock.calls[0]?.[0]).toBe(tar);
+      expect(spawn.mock.calls[0]?.[0][0]).toBe(tar);
+      delete process.env.SystemRoot;
+      probe.mockReturnValue({ status: 0 } as never);
+      expect(getZipExtractionSupportError()).toBeUndefined();
+      await extractZip('archive.zip', 'destination');
+      expect(probe.mock.calls.slice(1).map(([command]) => command)).toEqual([
+        'where',
+        'pwsh',
+        'where',
+      ]);
+      expect(spawn.mock.calls[1]?.[0][0]).toBe('pwsh');
+    } finally {
+      if (root === undefined) delete process.env.SystemRoot;
+      else process.env.SystemRoot = root;
+      probe.mockRestore();
+      spawn.mockRestore();
     }
+  },
+);
 
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).name).toBe('AbortError');
-    expect(Date.now() - started).toBeLessThan(4_000);
-  });
+test('a healthy extraction has no cleanup deadline', async () => {
+  jest.useFakeTimers();
+  const { proc, kill, exit } = stubProcess();
+  spyOn(compat, 'crossSpawn').mockReturnValue(proc);
+  const pending = extractZip(
+    'archive.zip',
+    'dest',
+    new AbortController().signal,
+  );
+  jest.runAllTimers();
+  expect(kill).not.toHaveBeenCalled();
+  exit.resolve(0);
+  await pending;
 });
+
+test.skipIf(process.platform === 'win32')(
+  'aborting reaps a TERM-resistant extractor',
+  async () => {
+    const dir = createDir();
+    writeFileSync(
+      path.join(dir, 'unzip'),
+      '#!/bin/sh\ntrap "" TERM\n: > "$4/ready"\nread line\n',
+      { mode: 0o755 },
+    );
+    process.env.PATH = dir;
+    const marker = watch(dir);
+    const ready = once(marker, 'change');
+    const spawn = compat.crossSpawn;
+    let child!: childProcess.ChildProcess;
+    spyOn(compat, 'crossSpawn').mockImplementation((cmd, opts) => {
+      const running = spawn(cmd, { ...opts, stdin: 'pipe' });
+      child = running.proc;
+      return running;
+    });
+    const controller = new AbortController();
+    const pending = extractZip('archive.zip', dir, controller.signal);
+    try {
+      await ready;
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      expect(child.signalCode).toBe('SIGKILL');
+    } finally {
+      marker.close();
+      child.stdin?.end();
+    }
+  },
+);

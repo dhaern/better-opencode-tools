@@ -1,6 +1,6 @@
 /// <reference types="bun-types" />
 
-import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs, {
@@ -18,7 +18,7 @@ import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { InvalidCachedBinaryError } from '@better-opencode/internal/rg/cache-paths';
-import { createTempTracker } from '@better-opencode/internal/test/workspace';
+import { trackRipgrepCache } from '@better-opencode/internal/test/workspace';
 import { lock } from 'proper-lockfile';
 import { runProcess } from '../../utils/process-output';
 import { extractZip } from '../../utils/zip-extractor';
@@ -47,32 +47,8 @@ function writeFakeRipgrep(binary: string): void {
 const deferred = () => Promise.withResolvers<void>();
 
 describe('tools/glob/downloader', () => {
-  const originalCacheHome = process.env.XDG_CACHE_HOME;
-  const originalLocalAppData = process.env.LOCALAPPDATA;
-  const { createDir } = createTempTracker();
-
-  afterEach(() => {
-    if (originalCacheHome === undefined) delete process.env.XDG_CACHE_HOME;
-    else process.env.XDG_CACHE_HOME = originalCacheHome;
-    if (originalLocalAppData === undefined) delete process.env.LOCALAPPDATA;
-    else process.env.LOCALAPPDATA = originalLocalAppData;
-  });
-
+  const setupCache = trackRipgrepCache(getRipgrepCacheDir);
   const testPosix = process.platform === 'win32' ? test.skip : test;
-
-  function setupCache(): { binary: string; metadata: string } {
-    const cacheRoot = createDir();
-    process.env.XDG_CACHE_HOME = cacheRoot;
-    process.env.LOCALAPPDATA = cacheRoot;
-
-    const dir = getRipgrepCacheDir();
-    mkdirSync(dir, { recursive: true });
-
-    return {
-      binary: path.join(dir, getRipgrepBinaryName()),
-      metadata: path.join(dir, '.ripgrep-metadata.json'),
-    };
-  }
 
   function stage(
     binary: string,
@@ -95,7 +71,7 @@ describe('tools/glob/downloader', () => {
   }
 
   test('reads and hashes bounded regular files, rejecting excess and non-files', async () => {
-    const dir = createDir();
+    const { dir } = setupCache();
     const file = path.join(dir, 'fixture');
     writeFileSync(file, 'hello');
     expect((await readRegularFile(file, 5)).toString()).toBe('hello');
@@ -120,8 +96,7 @@ describe('tools/glob/downloader', () => {
     : test.skip)(
     'installs through the real automatic path without synchronous filesystem I/O',
     async () => {
-      const { binary } = setupCache();
-      const dir = path.dirname(binary);
+      const { dir, binary } = setupCache();
       const source = path.join(dir, 'archive-source');
       mkdirSync(source);
       writeFakeRipgrep(path.join(source, getRipgrepBinaryName()));
@@ -235,8 +210,7 @@ describe('tools/glob/downloader', () => {
   );
 
   test('removes only install directories older than 24 hours under the lock', async () => {
-    const { binary, metadata } = setupCache();
-    const dir = path.dirname(binary);
+    const { dir, binary, metadata } = setupCache();
     const input = stage(binary, metadata, 'staged-rg');
     const stale = path.join(dir, `.install-${Date.now()}-abc123`);
     const fresh = path.join(dir, '.install-1000000000000-def456');

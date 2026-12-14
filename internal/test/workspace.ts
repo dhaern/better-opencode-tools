@@ -10,10 +10,6 @@ export { target };
 `,
 };
 
-export function createTempDir(prefix = 'better-opencode'): string {
-  return mkdtempSync(path.join(tmpdir(), `${prefix}-`));
-}
-
 export function createTempTracker(files: Record<string, string> = example) {
   const dirs: string[] = [];
   afterEach(() => {
@@ -22,8 +18,8 @@ export function createTempTracker(files: Record<string, string> = example) {
     mock.restore();
   });
 
-  function createDir(prefix?: string) {
-    const dir = createTempDir(prefix);
+  function createDir(prefix = 'better-opencode') {
+    const dir = mkdtempSync(path.join(tmpdir(), `${prefix}-`));
     dirs.push(dir);
     return dir;
   }
@@ -39,4 +35,28 @@ export function createTempTracker(files: Record<string, string> = example) {
   }
 
   return { createDir, createRepo };
+}
+
+export function trackRipgrepCache(cacheDir: () => string) {
+  const { createDir } = createTempTracker();
+  const { XDG_CACHE_HOME, LOCALAPPDATA } = process.env;
+  afterEach(() => {
+    for (const [key, value] of Object.entries({
+      XDG_CACHE_HOME,
+      LOCALAPPDATA,
+    })) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  return () => {
+    process.env.XDG_CACHE_HOME = process.env.LOCALAPPDATA = createDir();
+    const dir = cacheDir();
+    mkdirSync(dir, { recursive: true });
+    return {
+      dir,
+      binary: path.join(dir, process.platform === 'win32' ? 'rg.exe' : 'rg'),
+      metadata: path.join(dir, '.ripgrep-metadata.json'),
+    };
+  };
 }

@@ -10,10 +10,7 @@ export {
   createExecutionContext,
   createRepoContext,
 } from '@better-opencode/internal/test/host';
-export {
-  createTempDir,
-  createTempTracker,
-} from '@better-opencode/internal/test/workspace';
+export { createTempTracker } from '@better-opencode/internal/test/workspace';
 
 const grepVersion = spawnSync('grep', ['--version'], {
   encoding: 'utf8',

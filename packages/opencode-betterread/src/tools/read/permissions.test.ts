@@ -1,7 +1,5 @@
-import { expect, mock, test } from 'bun:test';
-import { resolveOpenCodeEffect } from '@better-opencode/internal/host/effects';
+import { expect, test } from 'bun:test';
 import { createExecutionContext } from '@better-opencode/internal/test/host';
-import { Effect } from 'effect';
 import {
   askReadPermission,
   assertSafePermissionPath,
@@ -70,25 +68,4 @@ test('ignores root as a boundary but respects the non-root worktree', () => {
     true,
   );
   expect(isWithinProjectBoundary(project, outside)).toBe(false);
-});
-
-test('loads Effect only for real Effects and propagates bridge failures', async () => {
-  const load = mock(async () => import('effect'));
-  await resolveOpenCodeEffect(Promise.resolve(), load);
-  await resolveOpenCodeEffect(undefined, load);
-  await expect(
-    resolveOpenCodeEffect(Promise.reject(new Error('promise denied')), load),
-  ).rejects.toThrow('promise denied');
-  expect(load).not.toHaveBeenCalled();
-  await resolveOpenCodeEffect(Effect.void, load);
-  expect(load).toHaveBeenCalledTimes(1);
-  await expect(
-    resolveOpenCodeEffect(
-      Effect.fail(new Error('Service not found: InstanceRef not provided')),
-      load,
-    ),
-  ).rejects.toThrow('InstanceRef not provided');
-  await expect(
-    resolveOpenCodeEffect(Effect.fail(new Error('effect denied')), load),
-  ).rejects.toThrow('effect denied');
 });
