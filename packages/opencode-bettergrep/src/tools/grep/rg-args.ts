@@ -1,3 +1,4 @@
+import { matchesEveryPath } from '@better-opencode/internal/rg/glob';
 import { RG_BINARY } from './constants';
 import type { NormalizedGrepInput } from './types';
 
@@ -41,14 +42,6 @@ function appendFileTypeArgs(
   for (const fileType of input.excludeFileTypes) {
     args.push('--type-not', fileType);
   }
-}
-
-// rg matches a glob without "/" at any depth, as if it were "**/<glob>", and
-// a leading "/" anchors it to the root. Once canonical, "**", "**/*" and
-// "**/**" match every path ("/*" stays root-only).
-function matchesEveryPath(glob: string): boolean {
-  const anchored = glob.includes('/') ? glob.replace(/^\//, '') : `**/${glob}`;
-  return anchored === '**' || anchored === '**/*' || anchored === '**/**';
 }
 
 export function buildRgArgs(input: NormalizedGrepInput): string[] {

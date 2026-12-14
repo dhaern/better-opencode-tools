@@ -9,13 +9,11 @@ import {
   stat,
 } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { serializeMetadata } from '@better-opencode/internal/rg/cache-paths';
 import type { lock } from 'proper-lockfile';
 import { raceSignal, throwIfAborted } from '../../utils/abort';
 import { InvalidCachedBinaryError, writeMetadataFile } from './install-io';
-import {
-  type InstalledRipgrepMetadata,
-  validateCachedBinaryAsync,
-} from './rg-cache';
+import { validateCachedBinaryAsync } from './rg-cache';
 
 // Lock only during publication; release late acquisitions after abort.
 const LOCK_STALE_MS = 60_000;
@@ -170,15 +168,7 @@ export async function publishStagedBinary(
           const writeMetadata =
             input.writeMetadata ??
             ((file, contents) => writeMetadataFile(file, contents, lockSignal));
-          await writeMetadata(
-            temporary,
-            JSON.stringify({
-              version: input.version,
-              assetName: input.assetName,
-              archiveSha256: input.archiveSha256,
-              binarySha256: input.binarySha256,
-            } satisfies InstalledRipgrepMetadata),
-          );
+          await writeMetadata(temporary, serializeMetadata(input));
           // The abort race lands exactly here: a signal fired while the
           // metadata write was pending must stop publication before the
           // first rename makes anything visible.

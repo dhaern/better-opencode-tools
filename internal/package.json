@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./host/*": "./src/host/*.ts",
+    "./rg/*": "./src/rg/*.ts",
     "./test/*": "./test/*.ts"
   },
   "scripts": {

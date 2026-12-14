@@ -1,5 +1,10 @@
-import { homedir } from 'node:os';
 import { join } from 'node:path';
+import {
+  binaryName,
+  cacheDir,
+  type InstalledRipgrepMetadata,
+  metadataPath,
+} from '@better-opencode/internal/rg/cache-paths';
 import { throwIfAborted } from '../../utils/abort';
 import {
   isMissingExecutableError,
@@ -14,13 +19,6 @@ import {
   MAX_CACHE_METADATA_BYTES,
   readRegularFile,
 } from './install-io';
-
-export interface InstalledRipgrepMetadata {
-  version: string;
-  assetName: string;
-  archiveSha256: string;
-  binarySha256: string;
-}
 
 const cacheStamp = async (binary: string, metadata: string) => {
   const stamps = await Promise.all([fileStamp(binary), fileStamp(metadata)]);
@@ -48,25 +46,16 @@ function isInstalledRipgrepMetadata(
   );
 }
 
-function getCacheBaseDir(): string {
-  if (process.platform === 'win32') {
-    const local = process.env.LOCALAPPDATA || process.env.APPDATA;
-    return local || join(homedir(), 'AppData', 'Local');
-  }
-
-  return process.env.XDG_CACHE_HOME || join(homedir(), '.cache');
-}
-
 export function getRipgrepCacheDir(): string {
-  return join(getCacheBaseDir(), 'opencode-betterglob', 'glob', 'bin');
+  return cacheDir('glob');
 }
 
 export function getRipgrepMetadataPath(): string {
-  return join(getRipgrepCacheDir(), '.ripgrep-metadata.json');
+  return metadataPath(getRipgrepCacheDir());
 }
 
 export function getRipgrepBinaryName(): string {
-  return process.platform === 'win32' ? 'rg.exe' : 'rg';
+  return binaryName();
 }
 
 export async function getInstalledRipgrepPathAsync(

@@ -1,6 +1,7 @@
 import { mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { serializeMetadata } from '@better-opencode/internal/rg/cache-paths';
 import { createAbortError, throwIfAborted } from '../../utils/abort';
 import {
   crossSpawn,
@@ -20,7 +21,6 @@ import {
   getRipgrepBinaryName,
   getRipgrepCacheDir,
   getRipgrepMetadataPath,
-  type InstalledRipgrepMetadata,
   validateCachedBinaryAsync,
   validateInstalledBinaryAsync,
 } from './rg-cache';
@@ -197,12 +197,12 @@ export async function installLatestStableRipgrep(
       try {
         await writeFile(
           metadataTempPath,
-          JSON.stringify({
+          serializeMetadata({
             version,
             assetName: asset.name ?? binaryName,
             archiveSha256,
             binarySha256,
-          } satisfies InstalledRipgrepMetadata),
+          }),
         );
         rmSync(metadataPath, { force: true });
         renameSync(metadataTempPath, metadataPath);
