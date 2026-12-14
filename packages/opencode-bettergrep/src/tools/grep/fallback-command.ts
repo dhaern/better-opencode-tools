@@ -202,7 +202,10 @@ export function buildGrepCommand(
   input: NormalizedGrepInput,
   binaryPath = GREP_BINARY,
 ): BuiltGrepCommand {
-  const args: string[] = [input.followSymlinks ? '-R' : '-r', '--color=never'];
+  const args: string[] = [
+    input.followSymlinks ? '-R' : '-r',
+    input.outputMode === 'content' ? '--color=always' : '--color=never',
+  ];
   const warnings = buildUnsupportedWarnings(input);
 
   if (input.outputMode === 'content') {

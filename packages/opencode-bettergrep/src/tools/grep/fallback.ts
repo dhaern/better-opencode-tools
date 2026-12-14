@@ -1,7 +1,7 @@
 import { ensureGnuGrep } from './cli-probe';
 import { executeMode } from './direct';
 import { type BuiltGrepCommand, buildGrepCommand } from './fallback-command';
-import { consumeContentOutput } from './fallback-content';
+import { consumeContentOutput, GREP_COLORS } from './fallback-content';
 import { collectFileEntries, finishFileListMode } from './fallback-results';
 import type { ResolvedGrepCli } from './resolver';
 import {
@@ -47,7 +47,7 @@ export async function executeGrepFallback(
     warnings,
     // musl has C.UTF-8 built in; where a libc lacks it, setlocale() degrades
     // to C. glibc <2.39 still honours LANGUAGE under C.UTF-8, so blank it.
-    env: { ...process.env, LC_ALL: 'C.UTF-8', LANGUAGE: '' },
+    env: { ...process.env, LC_ALL: 'C.UTF-8', LANGUAGE: '', GREP_COLORS },
     init: () => ({
       parsed: {
         files: [] as GrepFileMatch[],

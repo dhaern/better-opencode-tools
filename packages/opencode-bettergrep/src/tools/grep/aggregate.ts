@@ -1,8 +1,9 @@
-import { CONTEXT_BUFFER_MULTIPLIER } from './constants';
+import { CONTEXT_BUFFER_MULTIPLIER, MAX_LINE_LENGTH } from './constants';
 import { decodeRgPayload } from './json-stream';
 import {
   buildPathFromBytes,
   capRawLine,
+  escapeBinaryText,
   normalizeDisplayText,
 } from './path-utils';
 import { appendContextLine, createFileMatch } from './result-utils';
@@ -39,13 +40,26 @@ interface ResolvedPathInfo {
   nonUtf8Path?: boolean;
 }
 
-function trimLineEnd(text: string | undefined): string {
-  if (!text) {
-    return '';
-  }
-
-  const normalized = normalizeDisplayText(capRawLine(text));
+function trimLineEnd(text: string): string {
+  const normalized = normalizeDisplayText(text);
   return normalized.endsWith('\n') ? normalized.slice(0, -1) : normalized;
+}
+
+function matchLine({ lines, submatches }: RgMatchEvent['data']): string {
+  const text = decodeRgPayload(lines);
+  const first = submatches[0];
+  let at = first?.start ?? 0;
+  if (at > 0 && text.length * 4 > MAX_LINE_LENGTH) {
+    // rg counts bytes; the preview uses UTF-16 indices or escaped binary text.
+    if (lines.bytes) {
+      at = escapeBinaryText(
+        Buffer.from(lines.bytes, 'base64').subarray(0, at),
+      ).length;
+    } else if (Buffer.byteLength(text) !== text.length) {
+      at = new TextEncoder().encodeInto(text, new Uint8Array(at)).read;
+    }
+  }
+  return trimLineEnd(capRawLine(text, at, first?.match.text?.length));
 }
 
 export class GrepAggregator {
@@ -62,7 +76,7 @@ export class GrepAggregator {
   constructor(
     private readonly input: Pick<
       NormalizedGrepInput,
-      'afterContext' | 'beforeContext' | 'cwd' | 'maxResults' | 'worktree'
+      'afterContext' | 'beforeContext' | 'cwd' | 'maxResults'
     >,
   ) {}
 
@@ -135,7 +149,7 @@ export class GrepAggregator {
 
     const match: GrepMatch = {
       lineNumber: event.data.line_number,
-      lineText: trimLineEnd(decodeRgPayload(event.data.lines)),
+      lineText: matchLine(event.data),
       submatches: event.data.submatches.map((submatch) =>
         decodeRgPayload(submatch.match),
       ),
@@ -177,7 +191,7 @@ export class GrepAggregator {
       lastMatch.after,
       {
         lineNumber: event.data.line_number,
-        text: trimLineEnd(decodeRgPayload(event.data.lines)),
+        text: matchLine(event.data),
       },
       this.input.afterContext,
       true,
@@ -207,7 +221,7 @@ export class GrepAggregator {
     const fileState = this.getFileState(pathInfo);
     const contextLine = {
       lineNumber: event.data.line_number,
-      text: trimLineEnd(decodeRgPayload(event.data.lines)),
+      text: trimLineEnd(capRawLine(decodeRgPayload(event.data.lines))),
     };
 
     if (this.input.beforeContext > 0) {
@@ -321,7 +335,6 @@ export class GrepAggregator {
         ? Buffer.from(payload.bytes, 'base64')
         : Buffer.from(payload?.text ?? '', 'utf8'),
       this.input.cwd,
-      this.input.worktree,
     );
     const resolved: ResolvedPathInfo = {
       absolutePath: pathInfo.absolutePath,

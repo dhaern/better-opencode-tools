@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import {
   admitFileBytes,
   comparePathBytes,
@@ -34,6 +35,28 @@ interface RawContentRecord {
 
 type ContentRecord = RawContentRecord | '--';
 
+// GNU grep has no submatches. Mark spans without re-running a user ERE in JS.
+const tag = randomInt(1_000_000_000);
+export const GREP_COLORS = `sl=0;${tag}:ms=1;${tag}:mc=:fn=:ln=:bn=:se=:ne`;
+const lineMark = `\x1b[0;${tag}m`;
+const matchMark = `\x1b[1;${tag}m`;
+const reset = '\x1b[m';
+const endMark = reset + lineMark;
+
+function preview(text: string): string {
+  if (!text.startsWith(lineMark) || !text.endsWith(reset))
+    return capRawLine(text);
+  const body = text.slice(lineMark.length, -reset.length);
+  const start = body.indexOf(matchMark);
+  if (start < 0) return capRawLine(body);
+  const end = body.indexOf(endMark, start);
+  return capRawLine(
+    body.replaceAll(endMark, '').replaceAll(matchMark, ''),
+    start,
+    (end < 0 ? body.length : end) - start - matchMark.length,
+  );
+}
+
 export function parseContentLine(
   filePath: Uint8Array,
   lineBytes: Uint8Array,
@@ -47,7 +70,7 @@ export function parseContentLine(
   return {
     filePath,
     lineNumber: Number.parseInt(match[1], 10),
-    text: normalizeDisplayText(capRawLine(match[3])),
+    text: normalizeDisplayText(preview(match[3])),
     isMatch: match[2] === ':',
   };
 }
@@ -156,7 +179,6 @@ export async function consumeContentOutput(
     | 'outputMode'
     | 'sortBy'
     | 'sortOrder'
-    | 'worktree'
   >,
   onBinaryNotice?: (notice: string) => void,
 ): Promise<{

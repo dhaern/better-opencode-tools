@@ -1,6 +1,6 @@
 {
   "name": "opencode-bettergrep",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "description": "Standalone OpenCode plugin that ports the advanced local grep implementation from oh-my-opencode-slim.",
   "repository": {
     "type": "git",
@@ -14,6 +14,16 @@
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "imports": {
+    "#v1": [
+      "@opencode-ai/plugin",
+      "./dist/v1/index.d.ts"
+    ],
+    "#v2": [
+      "@opencode/plugin/promise/plugin",
+      "./dist/v2/unavailable.d.ts"
+    ]
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -44,7 +54,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && bun build src/index.ts --outdir dist --target node --format esm --external @opencode-ai/plugin --external effect && tsc --emitDeclarationOnly",
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && bun build src/index.ts --outdir dist --target node --format esm --external effect --external zod && tsc --emitDeclarationOnly && bun ../../scripts/bundle-v1-types.ts",
     "prepack": "bun run build",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
@@ -53,24 +63,30 @@
     "format": "biome format src package.json README.md biome.json tsconfig.json --write"
   },
   "dependencies": {
-    "@opencode-ai/plugin": "1.19.5",
-    "effect": "4.0.0-beta.83",
-    "which": "^7.0.0"
+    "@opencode-ai/sdk": "1.19.6",
+    "effect": "4.2.1",
+    "which": "^7.0.0",
+    "zod": "4.1.8"
   },
   "peerDependencies": {
+    "@opencode-ai/plugin": "^1.19.5",
     "@opencode/plugin": "^2.2.2"
   },
   "peerDependenciesMeta": {
+    "@opencode-ai/plugin": {
+      "optional": true
+    },
     "@opencode/plugin": {
       "optional": true
     }
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.4",
-    "@opencode/plugin": "2.2.2",
-    "@types/node": "^24.19.0",
+    "@biomejs/biome": "2.6.11",
+    "@opencode-ai/plugin": "1.19.6",
+    "@opencode/plugin": "2.5.1",
+    "@types/node": "^26.6.12",
     "@types/which": "^3.0.4",
-    "bun-types": "1.4.4",
+    "bun-types": "1.4.5",
     "typescript": "7.0.2"
   }
 }

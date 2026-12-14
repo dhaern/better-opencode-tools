@@ -25,7 +25,7 @@ describe('tools/grep/path', () => {
   test('buildPathFromBytes preserves non-UTF8 paths without lossy replacement', () => {
     const repoDir = temps.createRepo();
     const raw = Uint8Array.from([0x73, 0x72, 0x63, 0x2f, 0x66, 0x6f, 0x80]);
-    const info = buildPathFromBytes(raw, repoDir, repoDir);
+    const info = buildPathFromBytes(raw, repoDir);
 
     expect(info.nonUtf8Path).toBe(true);
     expect(info.replayPath).toBeUndefined();
@@ -38,12 +38,11 @@ describe('tools/grep/path', () => {
 
   test.each([
     {
-      name: 'keeps absolute display paths when worktree is filesystem root',
+      name: 'keeps absolute display paths when cwd is filesystem root',
       raw: Uint8Array.from([
         0x2f, 0x74, 0x6d, 0x70, 0x2f, 0x62, 0x61, 0x64, 0x80,
       ]),
-      cwd: () => temps.createRepo(),
-      worktree: (repoDir: string) => path.parse(repoDir).root,
+      cwd: '/',
       assertInfo(info: ReturnType<typeof buildPathFromBytes>) {
         expect(info.displayPath.startsWith('/tmp/bad')).toBe(true);
         expect(info.displayPath).toContain('\\x80');
@@ -56,8 +55,7 @@ describe('tools/grep/path', () => {
         0x2f, 0x74, 0x6d, 0x70, 0x2f, 0x72, 0x65, 0x70, 0x6f, 0x73, 0x69, 0x74,
         0x6f, 0x72, 0x79, 0x2f, 0x66, 0x6f, 0x80,
       ]),
-      cwd: () => '/tmp/repo',
-      worktree: () => '/tmp/repo',
+      cwd: '/tmp/repo',
       assertInfo(info: ReturnType<typeof buildPathFromBytes>) {
         expect(info.displayPath.startsWith('/tmp/repository/fo')).toBe(true);
         expect(info.displayPath).toContain('\\x80');
@@ -67,8 +65,7 @@ describe('tools/grep/path', () => {
     {
       name: 'treats leading backslash as relative on POSIX',
       raw: Uint8Array.from([0x5c, 0x66, 0x6f, 0x80]),
-      cwd: () => '/tmp/repo',
-      worktree: () => '/tmp/repo',
+      cwd: '/tmp/repo',
       assertInfo(info: ReturnType<typeof buildPathFromBytes>) {
         expect(info.displayPath).toBe(
           '\\fo\\x80 [bytes:base64:L3RtcC9yZXBvL1xmb4A=]',
@@ -79,8 +76,7 @@ describe('tools/grep/path', () => {
     {
       name: 'keeps POSIX backslashes as normal bytes inside names',
       raw: Uint8Array.from([0x73, 0x72, 0x63, 0x5c, 0x66, 0x6f, 0x6f, 0x80]),
-      cwd: () => '/tmp/repo',
-      worktree: () => '/tmp/repo',
+      cwd: '/tmp/repo',
       assertInfo(info: ReturnType<typeof buildPathFromBytes>) {
         expect(info.displayPath).toBe(
           'src\\foo\\x80 [bytes:base64:L3RtcC9yZXBvL3NyY1xmb2+A]',
@@ -94,17 +90,15 @@ describe('tools/grep/path', () => {
         0x2f, 0x74, 0x6d, 0x70, 0x2f, 0x72, 0x65, 0x70, 0x6f, 0x5c, 0x65, 0x76,
         0x69, 0x6c, 0x80,
       ]),
-      cwd: () => '/tmp/repo',
-      worktree: () => '/tmp/repo',
+      cwd: '/tmp/repo',
       assertInfo(info: ReturnType<typeof buildPathFromBytes>) {
         expect(info.displayPath).toBe(
           '/tmp/repo\\evil\\x80 [bytes:base64:L3RtcC9yZXBvXGV2aWyA]',
         );
       },
     },
-  ])('buildPathFromBytes $name', ({ raw, cwd, worktree, assertInfo }) => {
-    const cwdValue = cwd();
-    assertInfo(buildPathFromBytes(raw, cwdValue, worktree(cwdValue)));
+  ])('buildPathFromBytes $name', ({ raw, cwd, assertInfo }) => {
+    assertInfo(buildPathFromBytes(raw, cwd));
   });
 
   test('buildPathFromBytes handles Windows drive absolute non-UTF8 paths conservatively', () => {
@@ -113,7 +107,7 @@ describe('tools/grep/path', () => {
       0x80, 0x2e, 0x74, 0x78, 0x74,
     ]);
 
-    const info = buildPathFromBytes(raw, 'C:\\cwd', 'C:\\repo');
+    const info = buildPathFromBytes(raw, 'C:\\repo');
 
     expect(info.displayPath).toBe(
       'bad_\\x80.txt [bytes:base64:QzpccmVwb1xiYWRfgC50eHQ=]',
@@ -128,7 +122,7 @@ describe('tools/grep/path', () => {
       0x62, 0x61, 0x64, 0x80,
     ]);
 
-    const info = buildPathFromBytes(raw, 'C:\\cwd', '\\\\srv\\share\\');
+    const info = buildPathFromBytes(raw, '\\\\srv\\share\\');
 
     expect(info.displayPath).toBe(
       '\\\\srv\\share\\bad\\x80 [bytes:base64:XFxzcnZcc2hhcmVcYmFkgA==]',
@@ -139,39 +133,35 @@ describe('tools/grep/path', () => {
   test('buildPathFromBytes keeps stable identity with trailing separators', () => {
     const raw = Uint8Array.from([0x73, 0x72, 0x63, 0x2f, 0x66, 0x6f, 0x80]);
 
-    const posixA = buildPathFromBytes(raw, '/tmp/repo', '/tmp/repo');
-    const posixB = buildPathFromBytes(raw, '/tmp/repo/', '/tmp/repo/');
+    const posixA = buildPathFromBytes(raw, '/tmp/repo');
+    const posixB = buildPathFromBytes(raw, '/tmp/repo/');
     expect(posixA.absolutePath).toBe(posixB.absolutePath);
     expect(posixA.pathKey).toBe(posixB.pathKey);
     expect(posixA.displayPath).toBe(posixB.displayPath);
 
     const winRaw = Uint8Array.from([0x73, 0x72, 0x63, 0x5c, 0x66, 0x6f, 0x80]);
-    const winA = buildPathFromBytes(winRaw, 'C:\\repo', 'C:\\repo');
-    const winB = buildPathFromBytes(winRaw, 'C:\\repo\\', 'C:\\repo\\');
+    const winA = buildPathFromBytes(winRaw, 'C:\\repo');
+    const winB = buildPathFromBytes(winRaw, 'C:\\repo\\');
     expect(winA.absolutePath).toBe(winB.absolutePath);
     expect(winA.pathKey).toBe(winB.pathKey);
     expect(winA.displayPath).toBe(winB.displayPath);
   });
 
-  test('buildPathFromBytes keeps canonical identity for root cwd/worktree forms', () => {
+  test('buildPathFromBytes keeps canonical identity for root cwd forms', () => {
     const raw = Uint8Array.from([0x73, 0x72, 0x63, 0x2f, 0x66, 0x6f, 0x80]);
 
-    const posix = buildPathFromBytes(raw, '/', '/');
+    const posix = buildPathFromBytes(raw, '/');
     expect(posix.absolutePath).toBe('bytes:base64:L3NyYy9mb4A=');
     expect(posix.displayPath).toBe('/src/fo\\x80 [bytes:base64:L3NyYy9mb4A=]');
 
     const winRaw = Uint8Array.from([0x73, 0x72, 0x63, 0x5c, 0x66, 0x6f, 0x80]);
-    const drive = buildPathFromBytes(winRaw, 'C:\\', 'C:\\');
+    const drive = buildPathFromBytes(winRaw, 'C:\\');
     expect(drive.absolutePath).toBe('bytes:base64:Qzpcc3JjXGZvgA==');
     expect(drive.displayPath).toBe(
       'C:\\src\\fo\\x80 [bytes:base64:Qzpcc3JjXGZvgA==]',
     );
 
-    const unc = buildPathFromBytes(
-      winRaw,
-      '\\\\srv\\share\\',
-      '\\\\srv\\share\\',
-    );
+    const unc = buildPathFromBytes(winRaw, '\\\\srv\\share\\');
     expect(unc.absolutePath).toBe('bytes:base64:XFxzcnZcc2hhcmVcc3JjXGZvgA==');
     expect(unc.displayPath).toBe(
       '\\\\srv\\share\\src\\fo\\x80 [bytes:base64:XFxzcnZcc2hhcmVcc3JjXGZvgA==]',

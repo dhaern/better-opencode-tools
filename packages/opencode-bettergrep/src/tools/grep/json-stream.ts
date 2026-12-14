@@ -12,10 +12,7 @@ export function decodeRgPayload(
 }
 
 export type BinaryReadableStream =
-  | NodeJS.ReadableStream
-  | ReadableStream<Uint8Array>
-  | null
-  | undefined;
+  NodeJS.ReadableStream | ReadableStream<Uint8Array> | null | undefined;
 
 interface ChunkReader {
   read(): Promise<{ done: boolean; value?: Uint8Array }>;

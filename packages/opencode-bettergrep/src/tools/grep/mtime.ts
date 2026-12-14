@@ -125,6 +125,7 @@ export async function executeMtimeMode(
     backend: 'rg',
   };
   const strategyMeta = {
+    cwd: discovery.cwd,
     strategy: 'mtime-hybrid' as const,
     discoveryCommand: buildRgCommand(discoveryInput, cli.path),
     discoveredFiles: discovery.files.length,
