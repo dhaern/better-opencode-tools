@@ -28,8 +28,8 @@ To run it from a local checkout, clone the repository, run `bun install` and
 
 ## OpenCode versions
 
-The same package supports OpenCode 1.19.5 and 2.2.2. In v2 it registers
-`glob` as a direct tool. External-directory approvals keep the requested
+The same package supports OpenCode 1.x from 1.19.5 and 2.x from 2.2.2.
+In v2 it registers `glob` as a direct tool. External-directory approvals keep the requested
 directory pattern and save an allow rule for the enclosing Git or Mercurial
 project root, or the requested directory when no project root is found.
 
@@ -44,9 +44,9 @@ applies its own output truncation separately.
 | `path`       | working directory | Directory to search.                                                            |
 | `limit`      | 500               | Maximum number of paths returned.                                               |
 | `sort_by`    | `mtime`           | `mtime`, `path` or `none`.                                                      |
-| `sort_order` | none              | `asc` or `desc`.                                                                |
+| `sort_order` | depends on sort   | Defaults to `desc` for `mtime` and `asc` for `path`.                            |
 | `hidden`     | `true`            | Include hidden files. Ignore rules apply as described below.                    |
-| `timeout_ms` | 80,000            | Deadline for the whole call, including binary resolution and any first install. |
+| `timeout_ms` | 80,000            | Covers resolution, installation and search. Permission prompts pause the clock. |
 
 The default limit is deliberately low, so a broad pattern does not flood the
 conversation with paths. Raise `limit` when you need more.
@@ -56,8 +56,10 @@ so agents can use it as a drop-in replacement.
 
 ## 🛡️ How it handles processes
 
-- A search that reaches its limit stops ripgrep immediately; SIGKILL follows
-  only if it has not closed after the kill grace. Output drain is bounded.
+- The first complete path beyond `limit` stops ripgrep and marks the results as
+  truncated. Exactly `limit` paths with no extra result count as complete.
+  SIGKILL follows only if the process has not closed after the kill grace.
+  Output drain is bounded.
 - Timeout and cancellation stop the process, including a wrapper's child because
   ripgrep runs in its own process group on POSIX.
 - Paths are read NUL-delimited, so unusual file names stay intact.
@@ -98,8 +100,8 @@ the [repository README](https://github.com/dhaern/better-opencode-tools#readme).
 - On Windows, only the launched process is stopped with `child.kill()`, as in 1.0.1.
 - `sort_by: "mtime"` relies on ripgrep's modified-time sorting. On a very broad
   search, ripgrep may not stream useful partial paths before a timeout.
-- The first run may need network access if the plugin has to download a managed
-  ripgrep binary.
+- If no usable ripgrep is available, the plugin asks for `install_ripgrep`
+  permission before downloading and verifying a managed copy.
 - On Bun hosts on Linux and macOS, a working `node` executable must be on `PATH`.
 - The first managed ripgrep installation loads `proper-lockfile`, which patches
   some Node process and fs functions and signal listeners.
