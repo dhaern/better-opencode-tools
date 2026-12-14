@@ -49,17 +49,9 @@ function isInstalledRipgrepMetadata(
   );
 }
 
-export function getRipgrepCacheDir(): string {
-  return cacheDir('glob');
-}
-
-export function getRipgrepMetadataPath(): string {
-  return metadataPath(getRipgrepCacheDir());
-}
-
-export function getRipgrepBinaryName(): string {
-  return binaryName();
-}
+export const getRipgrepCacheDir = () => cacheDir('glob');
+export const getRipgrepMetadataPath = () => metadataPath(getRipgrepCacheDir());
+export const getRipgrepBinaryName: () => string = binaryName;
 
 export async function getInstalledRipgrepPathAsync(
   signal?: AbortSignal,
