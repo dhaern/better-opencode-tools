@@ -44,7 +44,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && bun build src/index.ts --outdir dist --target node --format esm --external @opencode-ai/plugin --external effect && tsc --emitDeclarationOnly",
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && bun build src/index.ts --outdir dist --target node --format esm --external effect && tsc --emitDeclarationOnly",
     "prepack": "bun run build",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
@@ -53,22 +53,26 @@
     "format": "biome format src package.json README.md biome.json tsconfig.json --write"
   },
   "dependencies": {
-    "@opencode-ai/plugin": "1.19.5",
-    "effect": "4.0.0-beta.83"
+    "effect": "4.2.1"
   },
   "peerDependencies": {
+    "@opencode-ai/plugin": "^1.19.5",
     "@opencode/plugin": "^2.2.2"
   },
   "peerDependenciesMeta": {
+    "@opencode-ai/plugin": {
+      "optional": true
+    },
     "@opencode/plugin": {
       "optional": true
     }
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.4",
-    "@opencode/plugin": "2.2.2",
-    "@types/node": "^24.19.0",
-    "bun-types": "1.4.4",
+    "@biomejs/biome": "2.6.11",
+    "@opencode-ai/plugin": "1.19.6",
+    "@opencode/plugin": "2.5.1",
+    "@types/node": "^26.6.12",
+    "bun-types": "1.4.5",
     "typescript": "7.0.2"
   }
 }

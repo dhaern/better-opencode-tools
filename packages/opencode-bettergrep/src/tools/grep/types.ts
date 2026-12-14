@@ -204,8 +204,4 @@ export interface RgSummaryEvent {
 }
 
 export type RgJsonEvent =
-  | RgMatchEvent
-  | RgContextEvent
-  | RgBeginEvent
-  | RgEndEvent
-  | RgSummaryEvent;
+  RgMatchEvent | RgContextEvent | RgBeginEvent | RgEndEvent | RgSummaryEvent;
