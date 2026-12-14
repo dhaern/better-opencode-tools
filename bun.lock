@@ -7,7 +7,7 @@
     },
     "packages/opencode-betterglob": {
       "name": "opencode-betterglob",
-      "version": "1.2.4",
+      "version": "1.2.5",
       "dependencies": {
         "@opencode-ai/sdk": "1.19.6",
         "effect": "4.2.1",
@@ -36,7 +36,7 @@
     },
     "packages/opencode-bettergrep": {
       "name": "opencode-bettergrep",
-      "version": "1.2.4",
+      "version": "1.2.5",
       "dependencies": {
         "@opencode-ai/sdk": "1.19.6",
         "effect": "4.2.1",
@@ -63,7 +63,7 @@
     },
     "packages/opencode-betterread": {
       "name": "opencode-betterread",
-      "version": "1.2.4",
+      "version": "1.2.5",
       "dependencies": {
         "@opencode-ai/sdk": "1.19.6",
         "effect": "4.2.1",
