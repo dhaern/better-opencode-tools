@@ -26,6 +26,22 @@ import type {
   RgInvocation,
 } from './types';
 
+export type RunRgOperation = (
+  run: (timeoutMs: number) => Promise<GrepSearchResult>,
+) => Promise<GrepSearchResult>;
+
+export function stopPartialSearch(
+  result: GrepSearchResult,
+  signal: AbortSignal,
+  error: unknown,
+) {
+  if (error instanceof RetryableRipgrepError) result.error = error.message;
+  else if (!signal.aborted) throw error;
+  result.cancelled = signal.aborted && !isTimedOutAbort(signal);
+  result.timedOut = signal.aborted && !result.cancelled;
+  result.truncated = true;
+}
+
 export async function executeDirectMode(
   input: NormalizedGrepInput,
   signal: AbortSignal,
@@ -34,14 +50,31 @@ export async function executeDirectMode(
     plan = planRgSearch(input, cli.path),
     spawn = spawnRipgrep,
     deadline = Date.now() + input.timeoutMs,
+    withRetry = (run) => run(remainingTimeout(deadline)),
   }: {
     plan?: ReturnType<typeof planRgSearch>;
     spawn?: typeof spawnRipgrep;
     deadline?: number;
+    withRetry?: RunRgOperation;
   } = {},
 ): Promise<GrepSearchResult> {
-  if (plan.invocation)
-    return runRoot(input, signal, cli, plan.invocation, spawn);
+  const execute = (
+    invocation: RgInvocation,
+    maxResults: number,
+    seen?: ReadonlySet<string>,
+  ) =>
+    withRetry((timeoutMs) => {
+      plan.invocations?.push(invocation);
+      return runRoot(
+        { ...input, timeoutMs, maxResults },
+        signal,
+        cli,
+        invocation,
+        spawn,
+        seen,
+      );
+    });
+  if (plan.invocation) return execute(plan.invocation, input.maxResults);
 
   const result: GrepSearchResult = {
     ...createEmptyResult(input),
@@ -51,28 +84,22 @@ export async function executeDirectMode(
   const seen = new Set<string>();
   const failures = new Set<string>();
   for (const invocation of plan.roots()) {
+    if (!result.command) Object.assign(result, invocation);
     if (signal.aborted || Date.now() >= deadline) {
       result.cancelled = signal.aborted && !isTimedOutAbort(signal);
       result.timedOut = !result.cancelled;
       result.truncated = true;
       break;
     }
-    if (!result.command) Object.assign(result, invocation);
-    plan.invocations.push(invocation);
     const used =
       input.outputMode === 'content' ? result.totalMatches : result.totalFiles;
-    const part = await runRoot(
-      {
-        ...input,
-        timeoutMs: remainingTimeout(deadline),
-        maxResults: input.maxResults - used,
-      },
-      signal,
-      cli,
-      invocation,
-      spawn,
-      seen,
-    );
+    let part: GrepSearchResult;
+    try {
+      part = await execute(invocation, input.maxResults - used, seen);
+    } catch (error) {
+      stopPartialSearch(result, signal, error);
+      break;
+    }
     for (const file of part.files) {
       seen.add(file.pathKey ?? file.absolutePath);
       result.files.push(file);
@@ -95,6 +122,7 @@ export async function executeDirectMode(
       result.exitCode = part.exitCode;
   }
   if (failures.size) {
+    if (result.error && !hasVisibleResults(result)) failures.add(result.error);
     const detail = [...failures].join('\n');
     if (!hasVisibleResults(result)) result.error = detail;
     else {

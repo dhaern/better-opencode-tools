@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import {
   chmodSync,
   closeSync,
@@ -14,6 +14,7 @@ import which from 'which';
 import { executeDirectMode } from './direct';
 import { normalizeGrepInput } from './normalize';
 import { runRipgrep } from './runner';
+import * as runtime from './runtime';
 import { createGlobalAbortState, setAbortKind } from './runtime';
 import {
   createRepoContext,
@@ -195,6 +196,13 @@ test('paths are reusable from a nested session without changing file identity', 
   ]);
   expect(limited).toMatchObject({ totalMatches: 3, limitReached: true });
   expect(limited.files[1].matches[0].after).toMatchObject([{ lineNumber: 2 }]);
+  const spawn = runtime.spawnRipgrep;
+  spyOn(runtime, 'spawnRipgrep')
+    .mockImplementationOnce(spawn)
+    .mockImplementationOnce(() => {
+      throw Object.assign(new Error('too many open files'), { code: 'EMFILE' });
+    });
+  spyOn(runtime, 'sleepWithSignal').mockResolvedValue(undefined);
   const counts = await run(root, {
     paths,
     include: '/example.ts',
@@ -205,7 +213,14 @@ test('paths are reusable from a nested session without changing file identity', 
     totalFiles: 2,
     totalMatches: 4,
     limitReached: true,
+    retryCount: 1,
   });
+  expect(counts.invocations?.map(({ command }) => command.at(-1))).toEqual([
+    dir,
+    paths[1],
+    paths[1],
+    other,
+  ]);
   expect(counts.files.map((f) => f.file)).toEqual([
     path.join('src', 'example.ts'),
     path.join(other, 'example.ts'),
@@ -319,17 +334,24 @@ posix(
 
 test('pre-abort preserves the first cause and mtime discovery metadata', async () => {
   const root = temps.createRepo();
-  const cancelled = await run(root, {}, AbortSignal.abort());
+  const split = { paths: ['src', root], include: '/example.ts' };
+  const cancelled = await run(root, split, AbortSignal.abort());
   expect(cancelled).toMatchObject({
     cancelled: true,
     truncated: true,
     timedOut: false,
   });
   expect(cancelled.error).toBeUndefined();
+  expect(cancelled.command?.at(-1)).toBe(path.join(root, 'src'));
+  expect(cancelled.invocations ?? []).toEqual([]);
   const timeout = new AbortController();
   setAbortKind(timeout.signal, 'timeout');
   timeout.abort();
-  const result = await run(root, { sort_by: 'mtime' }, timeout.signal);
+  const result = await run(
+    root,
+    { ...split, sort_by: 'mtime' },
+    timeout.signal,
+  );
   expect(result).toMatchObject({
     strategy: 'mtime-hybrid',
     timedOut: true,
@@ -337,6 +359,8 @@ test('pre-abort preserves the first cause and mtime discovery metadata', async (
     truncated: true,
   });
   expect(result.discoveryCommand).toContain('--files-with-matches');
+  expect(result.discoveryCommand?.at(-1)).toBe(path.join(root, 'src'));
+  expect(result.discoveryInvocations ?? []).toEqual([]);
   expect(result.command).toBeUndefined();
   const input = normalizeGrepInput(
     { pattern: 'x', output_mode: 'files_with_matches' },

@@ -1,6 +1,10 @@
 import { stat } from 'node:fs/promises';
 import { MAX_MTIME_DISCOVERY_FILES } from './constants';
-import { executeDirectMode } from './direct';
+import {
+  executeDirectMode,
+  type RunRgOperation,
+  stopPartialSearch,
+} from './direct';
 import type { ResolvedGrepCli } from './resolver';
 import { createEmptyResult, hasVisibleResults } from './result-utils';
 import { comparePathBytes, finishResults } from './results';
@@ -30,13 +34,13 @@ export async function executeMtimeMode(
   cli: ResolvedGrepCli,
   plan = planDiscovery(input, cli.path),
   deadline = Date.now() + input.timeoutMs,
+  withRetry?: RunRgOperation,
 ): Promise<GrepSearchResult> {
-  const discovery = await executeDirectMode(
-    { ...plan.discovery, timeoutMs: input.timeoutMs },
-    signal,
-    cli,
-    { plan, deadline },
-  );
+  const discovery = await executeDirectMode(plan.discovery, signal, cli, {
+    plan,
+    deadline,
+    withRetry,
+  });
   if (discovery.limitReached) {
     discovery.warnings.push(
       `mtime discovery capped at ${MAX_MTIME_DISCOVERY_FILES} matching files; ordering may be partial.`,
@@ -56,20 +60,24 @@ export async function executeMtimeMode(
     discoveredFiles: discovery.files.length,
     mtimeDiscoveryCapped: discovery.limitReached,
   };
+  const interruptedList =
+    discovery.invocations &&
+    input.outputMode === 'files_with_matches' &&
+    discovery.files.length &&
+    (discovery.cancelled || discovery.timedOut);
   const nonReplayable = discovery.files.filter(
     (file) => !file.replayPath,
   ).length;
-  if (nonReplayable) {
+  if (nonReplayable && !interruptedList) {
     const fallback = await executeDirectMode(
       {
         ...input,
         sortBy: 'none',
         sortOrder: 'asc',
-        timeoutMs: remainingTimeout(deadline),
       },
       signal,
       cli,
-      { deadline },
+      { deadline, withRetry },
     );
     return {
       ...fallback,
@@ -84,7 +92,7 @@ export async function executeMtimeMode(
   }
 
   const sorted = await sortFilesByMtime(
-    discovery.files,
+    interruptedList ? [] : discovery.files,
     input,
     signal,
     deadline,
@@ -117,9 +125,13 @@ export async function executeMtimeMode(
   if (input.outputMode === 'files_with_matches' || result.partialPhase)
     result.backend = discovery.backend;
   if (input.outputMode === 'files_with_matches') {
+    if (interruptedList)
+      result.warnings.push(
+        'mtime discovery stopped before sorting; showing files in discovery order.',
+      );
     return finishResults(
       result,
-      sorted.files,
+      interruptedList ? discovery.files : sorted.files,
       input.maxResults,
       discovery.files.length > input.maxResults,
     );
@@ -138,7 +150,13 @@ export async function executeMtimeMode(
   let remaining = input.maxResults;
   let attempts = 0;
   const stopped = () => {
-    if (result.limitReached || result.timedOut || result.cancelled) return true;
+    if (
+      result.error ||
+      result.limitReached ||
+      result.timedOut ||
+      result.cancelled
+    )
+      return true;
     if (signal.aborted) {
       result.timedOut = isTimedOutAbort(signal);
       result.cancelled = !result.timedOut;
@@ -154,12 +172,16 @@ export async function executeMtimeMode(
         sortBy: 'none',
         sortOrder: 'asc',
         sequentialReplay: true,
-        timeoutMs: remainingTimeout(deadline),
         maxResults: countMode ? Number.MAX_SAFE_INTEGER : remaining,
       },
       signal,
       cli,
-    );
+      { deadline, withRetry },
+    ).catch((error: unknown) => {
+      stopPartialSearch(result, signal, error);
+      result.partialPhase = 'replay';
+    });
+    if (!partial) return false;
     // Discard a speculative failed batch's metadata if single-file retries recover it.
     if (partial.error && !retrying) return false;
     result.exitCode = Math.max(result.exitCode, partial.exitCode);

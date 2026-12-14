@@ -1,5 +1,5 @@
 import { DEFAULT_GREP_RETRY_COUNT, RG_BINARY } from './constants';
-import { executeDirectMode } from './direct';
+import { executeDirectMode, type RunRgOperation } from './direct';
 import { executeGrepFallback } from './fallback';
 import { buildGrepCommand } from './fallback-command';
 import { executeMtimeMode, planDiscovery } from './mtime';
@@ -51,6 +51,32 @@ export const runRipgrep: GrepRunner = async (input, signal) => {
   let attempt = 0;
   let result: GrepSearchResult;
 
+  // The whole search has one retry budget, but only the failed process repeats.
+  const withRetry: RunRgOperation = async (run) => {
+    while (true) {
+      const remaining = remainingTimeout(deadline);
+      if (remaining <= 1) abort.timeout();
+      abort.signal.throwIfAborted();
+      try {
+        return await run(remaining);
+      } catch (error) {
+        if (
+          abort.signal.aborted ||
+          !(error instanceof RetryableRipgrepError) ||
+          attempt >= DEFAULT_GREP_RETRY_COUNT
+        )
+          throw error;
+        try {
+          await sleepWithSignal(getRetryBackoffMs(deadline), abort.signal);
+        } catch (interruption) {
+          // Keep the spawn diagnostic alongside the cancellation reason.
+          throw interruption instanceof AbortWaitError ? error : interruption;
+        }
+        attempt++;
+      }
+    }
+  };
+
   try {
     result = await RUNNER_SEMAPHORE.use(async () => {
       const cli = await resolveGrepCliWithAutoInstall(undefined, abort.signal);
@@ -64,29 +90,13 @@ export const runRipgrep: GrepRunner = async (input, signal) => {
         );
       }
 
-      while (true) {
-        const remaining = remainingTimeout(deadline);
-        if (remaining <= 1) abort.timeout();
-        abort.signal.throwIfAborted();
-        const scoped = { ...input, timeoutMs: remaining };
-        try {
-          return plan.kind === 'mtime'
-            ? await executeMtimeMode(scoped, abort.signal, cli, plan, deadline)
-            : await executeDirectMode(scoped, abort.signal, cli, {
-                plan,
-                deadline,
-              });
-        } catch (error) {
-          if (
-            abort.signal.aborted ||
-            !(error instanceof RetryableRipgrepError) ||
-            attempt >= DEFAULT_GREP_RETRY_COUNT
-          )
-            throw error;
-          attempt++;
-          await sleepWithSignal(getRetryBackoffMs(deadline), abort.signal);
-        }
-      }
+      return plan.kind === 'mtime'
+        ? executeMtimeMode(input, abort.signal, cli, plan, deadline, withRetry)
+        : executeDirectMode(input, abort.signal, cli, {
+            plan,
+            deadline,
+            withRetry,
+          });
     }, abort.signal);
   } catch (error) {
     const preview =
@@ -99,13 +109,17 @@ export const runRipgrep: GrepRunner = async (input, signal) => {
     const discovery = preview.kind === 'mtime';
     const invocations =
       preview.kind !== 'grep' ? preview.invocations : undefined;
-    const command = preview.invocation?.command ?? invocations?.[0]?.command;
+    const first =
+      preview.kind === 'grep'
+        ? undefined
+        : (invocations?.[0] ?? preview.roots?.().next().value);
+    const command = preview.invocation?.command ?? first?.command;
     result = {
       ...createEmptyResult(input, discovery ? undefined : command),
       strategy: discovery ? 'mtime-hybrid' : 'direct',
       discoveryCommand: discovery ? command : undefined,
+      ...(first && { cwd: first.cwd }),
       ...(invocations?.length && {
-        cwd: invocations[0].cwd,
         ...(discovery
           ? { discoveryInvocations: invocations }
           : { invocations }),
