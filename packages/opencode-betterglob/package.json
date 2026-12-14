@@ -1,6 +1,6 @@
 {
   "name": "opencode-betterglob",
-  "version": "1.2.5",
+  "version": "2.0.0",
   "description": "Standalone OpenCode plugin that provides an rg-backed glob tool with native-compatible output.",
   "repository": {
     "type": "git",
@@ -58,9 +58,9 @@
     "prepack": "bun run build",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
     "test": "bun test",
-    "lint": "biome lint src package.json README.md biome.json tsconfig.json",
-    "check": "biome check src package.json README.md biome.json tsconfig.json tsconfig.test.json",
-    "format": "biome format src package.json README.md biome.json tsconfig.json tsconfig.test.json --write"
+    "lint": "biome lint src package.json README.md tsconfig.json",
+    "check": "biome check src package.json README.md tsconfig.json tsconfig.test.json",
+    "format": "biome format src package.json README.md tsconfig.json tsconfig.test.json --write"
   },
   "dependencies": {
     "@opencode-ai/sdk": "1.19.6",
@@ -82,6 +82,7 @@
     }
   },
   "devDependencies": {
+    "@better-opencode/internal": "workspace:*",
     "@biomejs/biome": "2.6.11",
     "@opencode-ai/plugin": "1.19.6",
     "@opencode/plugin": "2.5.1",

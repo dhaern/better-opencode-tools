@@ -46,25 +46,15 @@ function formatLine(
   marker: ':' | '-',
   text: string,
 ): string {
-  let escapedText = '';
-  for (const char of text) {
-    escapedText += escapeControlCharsPreservingNewlines(char);
-    if (escapedText.length > MAX_LINE_LENGTH) break;
-  }
+  // Escaping only expands text. One extra unit detects truncation at the boundary.
+  const escapedText = escapeControlCharsPreservingNewlines(
+    text.slice(0, MAX_LINE_LENGTH + 1),
+  );
   const visibleText =
     escapedText.length > MAX_LINE_LENGTH
       ? `${escapedText.slice(0, MAX_LINE_LENGTH).replace(/[\uD800-\uDBFF]$/, '')}...`
       : escapedText;
-  const parts = visibleText.split('\n');
-  if (parts.length <= 1) {
-    return `  ${String(lineNumber).padStart(5)}${marker} ${parts[0] ?? ''}`;
-  }
-
-  const [first, ...rest] = parts;
-  return [
-    `  ${String(lineNumber).padStart(5)}${marker} ${first ?? ''}`,
-    ...rest.map((line) => `         ${line}`),
-  ].join('\n');
+  return `  ${String(lineNumber).padStart(5)}${marker} ${visibleText.replaceAll('\n', '\n         ')}`;
 }
 
 function trimBlankEdges(lines: string[]): string[] {
@@ -96,35 +86,23 @@ function appendSearchHeader(
   }
 }
 
-function formatFilesOnly(result: GrepSearchResult): string[] {
-  const lines = [buildPrimarySummary(result), ''];
-
-  for (const file of result.files) {
-    lines.push(escapeControlChars(file.file));
-  }
-
-  return lines;
-}
-
-function formatCountMode(result: GrepSearchResult): string[] {
-  const lines = [buildPrimarySummary(result), ''];
-
-  for (const file of result.files) {
+function appendBody(
+  lines: string[],
+  mode: NormalizedGrepInput['outputMode'],
+  result: GrepSearchResult,
+): void {
+  lines.push('', buildPrimarySummary(result), '');
+  for (const [index, file] of result.files.entries()) {
+    const name = escapeControlChars(file.file);
+    if (mode === 'content' && index > 0) lines.push('');
     lines.push(
-      `  ${String(file.matchCount).padStart(6)}: ${escapeControlChars(file.file)}`,
+      mode === 'count'
+        ? `  ${String(file.matchCount).padStart(6)}: ${name}`
+        : name,
     );
-  }
-
-  return lines;
-}
-
-function formatContentMode(result: GrepSearchResult): string[] {
-  const lines = [buildPrimarySummary(result), ''];
-
-  result.files.forEach((file, fileIndex) => {
-    lines.push(escapeControlChars(file.file));
-
-    file.matches.forEach((match, matchIndex) => {
+    if (mode !== 'content') continue;
+    for (const [matchIndex, match] of file.matches.entries()) {
+      if (matchIndex > 0) lines.push('');
       for (const before of match.before) {
         lines.push(formatLine(before.lineNumber, '-', before.text));
       }
@@ -134,18 +112,8 @@ function formatContentMode(result: GrepSearchResult): string[] {
       for (const after of match.after) {
         lines.push(formatLine(after.lineNumber, '-', after.text));
       }
-
-      if (matchIndex < file.matches.length - 1) {
-        lines.push('');
-      }
-    });
-
-    if (fileIndex < result.files.length - 1) {
-      lines.push('');
     }
-  });
-
-  return lines;
+  }
 }
 
 function buildNoVisibleResultsMessage(
@@ -183,7 +151,13 @@ export function formatGrepResult(
 ): string {
   const lines: string[] = [];
 
-  if (result.error && result.totalMatches === 0 && result.totalFiles === 0) {
+  if (
+    result.error &&
+    !result.cancelled &&
+    !result.timedOut &&
+    result.totalMatches === 0 &&
+    result.totalFiles === 0
+  ) {
     lines.push('grep search failed.');
     appendSearchHeader(lines, input);
     lines.push('');
@@ -200,15 +174,7 @@ export function formatGrepResult(
     appendSearchHeader(lines, input);
   } else {
     appendSearchHeader(lines, input);
-    lines.push('');
-
-    const formattedBody =
-      input.outputMode === 'files_with_matches'
-        ? formatFilesOnly(result)
-        : input.outputMode === 'count'
-          ? formatCountMode(result)
-          : formatContentMode(result);
-    for (const line of formattedBody) lines.push(line);
+    appendBody(lines, input.outputMode, result);
   }
 
   const notes: string[] = [];
@@ -253,7 +219,7 @@ export function formatGrepResult(
   if (notes.length > 0) {
     lines.push('');
     lines.push('---');
-    lines.push(...notes);
+    for (const note of notes) lines.push(note);
   }
 
   return trimBlankEdges(lines).join('\n');

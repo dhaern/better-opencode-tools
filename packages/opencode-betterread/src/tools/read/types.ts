@@ -17,12 +17,11 @@ export type ReadTargetKind = 'file' | 'directory' | 'special';
 export type TextReadResult = {
   kind: 'text';
   path: string;
-  content: string;
+  lines: string[];
   startLine: number;
   endLine: number;
   totalLines?: number;
   truncatedByBytes: boolean;
-  truncatedByLineLength: boolean;
   firstTruncatedLine?: number;
   hasMore: boolean;
 };
@@ -37,7 +36,7 @@ export type DirectoryReadResult = {
   totalEntriesKnown: boolean;
   hasMore: boolean;
   truncatedByBytes: boolean;
-  formattedOutput?: string;
+  formattedOutput: string;
 };
 
 export type ImageInfoResult = {

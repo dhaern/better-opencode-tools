@@ -13,10 +13,5 @@
     "rootDir": "./src"
   },
   "include": ["src/**/*.ts"],
-  "exclude": [
-    "node_modules",
-    "dist",
-    "**/*.test.ts",
-    "src/tools/read/test-helpers.ts"
-  ]
+  "exclude": ["node_modules", "dist", "**/*.test.ts"]
 }

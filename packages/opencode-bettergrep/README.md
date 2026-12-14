@@ -28,8 +28,8 @@ To run it from a local checkout, clone the repository, run `bun install` and
 
 ## OpenCode versions
 
-The same package supports OpenCode 1.19.5 and 2.2.2. In v2 it registers
-`grep` as a direct tool. External-directory approvals keep the requested
+The same package supports OpenCode 1.x from 1.19.5 and 2.x from 2.2.2.
+In v2 it registers `grep` as a direct tool. External-directory approvals keep the requested
 directory pattern and save an allow rule for the enclosing Git or Mercurial
 project root, or the requested directory when no project root is found.
 
@@ -47,9 +47,34 @@ applies its own output truncation separately.
 | Limits   | `max_results` (500 by default, 5,000 at most), `max_count_per_file`, `timeout_ms` (80 s by default, 140 s at most).                                   |
 | Order    | `sort_by`: `none`, `path` or `mtime`, with `sort_order`.                                                                                              |
 
-Results list file paths, line numbers and context. When a search was cut short by
-a limit, a timeout or a cancellation, the output says so, so the agent knows
-whether the result was exhaustive.
+The output and `search_truncated` report when the global `max_results` budget
+stops or trims a search, or when the search times out or is cancelled. Reaching
+`max_count_per_file` alone does not trigger a limit notice or set
+`search_truncated`.
+
+### Searching multiple roots
+
+Use `paths` to search several files or directories in one call. A nonempty
+`paths` list takes precedence over `path`. For example, from `packages/`:
+
+```json
+{
+  "pattern": "^import",
+  "paths": ["opencode-betterread/src", "opencode-betterglob/src"],
+  "include": "v2/*.ts",
+  "exclude_globs": ["v2/*.test.ts"]
+}
+```
+
+Ripgrep applies filters containing `/` relative to each directory in `paths`.
+The example searches both `src/v2` directories. A file named explicitly in
+`paths` is searched even if a glob would exclude it. Overlapping roots do not
+count the same file twice.
+
+All roots share one deadline and one `max_results` budget. When filters require
+separate searches, direct results follow the order of the roots, with any path
+sorting applied within each root. `sort_by: "mtime"` orders the candidates
+across all roots before reading matches.
 
 ## 🛡️ How it handles processes
 
@@ -99,7 +124,8 @@ The full method, and the `read` and `glob` results, are in the
 
 ## ⚠️ Known limitations
 
-- The GNU grep fallback is slower and does not support every ripgrep feature.
+- The GNU grep fallback is slower. It handles simple filename globs and warns
+  when it cannot apply a path filter such as `v2/*.ts`.
 - An `include` or `globs` entry that matches every path (`*`, `**`, `**/*`) is
   not passed to ripgrep, so ignore files such as `.gitignore` still apply. Any
   other positive glob is a ripgrep override: it also searches the ignored or

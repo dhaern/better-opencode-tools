@@ -1,23 +1,25 @@
 import { spawn as nodeSpawn } from 'node:child_process';
-import { AbortWaitError } from '../../utils/abort';
+import { AbortWaitError, raceSignal } from '../../utils/abort';
 import {
   adaptDirectSearch,
   cleanupBudget,
   DEFAULT_SEARCH_KILL_GRACE_MS,
   type ManagedSearch,
+  type SearchExit,
   toErrorMessage,
   waitForManagedCleanup,
+  watchCappedStream,
   watchSearchCompletion,
 } from '../../utils/process-output';
 import { resolveGlobCliWithAutoInstall } from './resolver';
 import { buildRgCommand } from './rg-args';
-import {
-  collectMatchedPaths,
-  emptyResult,
-  sliceLimit,
-  watchStderr,
-} from './runner-output';
-import type { GlobRunner } from './types';
+import { collectMatchedPaths } from './runner-output';
+import { AutoClock } from './tool-deadline';
+import type {
+  GlobRunner,
+  GlobSearchResult,
+  NormalizedGlobInput,
+} from './types';
 
 interface SpawnOptions {
   cwd: string;
@@ -31,17 +33,11 @@ export interface RunnerDeps {
   spawn: (cmd: string, args: string[], opts: SpawnOptions) => ManagedSearch;
   killGraceMs?: number;
   postExitDrainMs?: number;
-  // Final-result budget after an early stop, independent of the search timeout.
   cleanupWaitMs?: number;
 }
 
-const isTimeoutReason = (signal: AbortSignal) =>
-  signal.reason instanceof Error && signal.reason.name === 'TimeoutError';
-const INTERRUPT_EXIT_CODES = { timeout: 124, cancel: 130, limit: 0 } as const;
-
 export function createDefaultRunnerDeps(): RunnerDeps {
-  // The rg on PATH may be a wrapper script that runs ripgrep as a child. On
-  // POSIX the search leads its own process group, so a stop reaches it too.
+  // Stop POSIX wrappers and their children together, without a supervisor.
   const group = process.platform !== 'win32';
   return {
     killGraceMs: DEFAULT_SEARCH_KILL_GRACE_MS,
@@ -63,240 +59,137 @@ export function createDefaultRunnerDeps(): RunnerDeps {
   };
 }
 
+const interruptCode = { timeout: 124, cancel: 130, limit: 0 } as const;
+const reason = (signal: AbortSignal) =>
+  signal.reason instanceof Error && signal.reason.name === 'TimeoutError'
+    ? 'timeout'
+    : 'cancel';
+
+async function collectSearch(
+  input: NormalizedGlobInput,
+  signal: AbortSignal,
+  search: ManagedSearch,
+  deps: RunnerDeps,
+  command: string[],
+): Promise<GlobSearchResult> {
+  const interrupted = Promise.withResolvers<keyof typeof interruptCode>();
+  let stoppedAt: number | undefined;
+  const stop = () => {
+    if (stoppedAt !== undefined) return;
+    stoppedAt = performance.now();
+    search.stop();
+  };
+  const interrupt = (why: keyof typeof interruptCode) => {
+    interrupted.resolve(why);
+    stop();
+  };
+  const onAbort = () => interrupt(reason(signal));
+  const completion = watchSearchCompletion(search, stop);
+  const stdout = collectMatchedPaths(input, search.child.stdout, () =>
+    interrupt('limit'),
+  );
+  const stderr = watchCappedStream(search.child.stderr, 'stderr');
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    if (signal.aborted) onAbort();
+    const ended = await Promise.race([completion.done, interrupted.promise]);
+    const early = typeof ended === 'string';
+    // Cleanup may add a diagnostic, but cannot reclassify the first stop.
+    let exit: SearchExit | undefined;
+    if (early) {
+      signal.removeEventListener('abort', onAbort);
+      const budget = cleanupBudget({
+        ...deps,
+        postCloseDrainMs: deps.postExitDrainMs,
+      });
+      const elapsed = performance.now() - (stoppedAt ?? performance.now());
+      exit = await waitForManagedCleanup(
+        completion.done,
+        Math.max(0, budget - elapsed),
+      );
+    } else exit = ended;
+    const files = stdout.read();
+    const err = stderr.read();
+    const exitCode =
+      exit?.code ??
+      (early ? (search.readExit()?.code ?? interruptCode[ended]) : 1);
+    const partial = !early && exitCode === 2 && files.length > 0;
+    let error = exit?.error;
+    if (!exit)
+      error = 'Search cleanup unconfirmed: cleanup wait deadline exceeded';
+    else if (!early && !error) {
+      if (exit.signal) error = `rg terminated by signal ${exit.signal}`;
+      else if (!partial && exitCode !== 0 && exitCode !== 1)
+        error = err.trim() || `rg exited with code ${exitCode}`;
+    }
+    return {
+      files,
+      count: files.length,
+      backend: 'rg',
+      command,
+      cwd: input.searchPath,
+      truncated: stdout.overflowed(),
+      timedOut: ended === 'timeout',
+      cancelled: ended === 'cancel',
+      incomplete:
+        ended === 'timeout' || ended === 'cancel' || partial || Boolean(error),
+      exitCode,
+      stderr: err,
+      ...(error ? { error } : {}),
+    };
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    completion.clear();
+    stdout.stop();
+    stderr.stop();
+  }
+}
+
 export function createRipgrepRunner(
   deps: RunnerDeps = createDefaultRunnerDeps(),
 ): GlobRunner {
-  return async (input, signal) => {
-    const state = { timedOut: false, cancelled: false, limitReached: false };
-    let command: string[] | undefined;
-    const currentCommand = () => (command ??= buildRgCommand(input));
-    const interruptedResult = () =>
-      emptyResult(input, currentCommand(), {
-        incomplete: true,
-        timedOut: state.timedOut,
-        cancelled: state.cancelled,
-        exitCode: INTERRUPT_EXIT_CODES[state.cancelled ? 'cancel' : 'timeout'],
-      });
-    const controller = new AbortController();
-    let search: ManagedSearch | undefined;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    let removeAbort = () => undefined;
-    let stopStdout: () => void = () => undefined;
-    let stopStderr: () => void = () => undefined;
-    let clearDone: () => void = () => undefined;
-    let stopping = false;
-    let stopRequestedAt: number | undefined;
-
-    if (signal.aborted) {
-      state.timedOut = isTimeoutReason(signal);
-      state.cancelled = !state.timedOut;
-      return interruptedResult();
-    }
-
-    const stop = () => {
-      if (!search || stopping) return;
-      stopping = true;
-      stopRequestedAt = performance.now();
-      search.stop();
-    };
-
-    let finishInterrupt!: (value: 'cancel' | 'timeout') => void;
-    const interruptResult = new Promise<'cancel' | 'timeout'>((resolve) => {
-      finishInterrupt = resolve;
-    });
-
-    const onAbort = () => {
-      const timedOut = isTimeoutReason(signal);
-      state.timedOut ||= timedOut;
-      state.cancelled ||= !timedOut;
-      controller.abort();
-      stop();
-      finishInterrupt(timedOut ? 'timeout' : 'cancel');
-    };
-
-    signal.addEventListener('abort', onAbort, { once: true });
-    removeAbort = () => {
-      signal.removeEventListener('abort', onAbort);
-    };
-
-    // The deadline covers the whole run: binary resolution (including
-    // auto-install) and the search process itself.
-    timeout = setTimeout(() => {
-      state.timedOut = true;
-      controller.abort();
-      stop();
-      finishInterrupt('timeout');
-    }, input.timeoutMs);
-    timeout.unref?.();
-
+  return async (input, abort, prepared) => {
+    const clock = prepared?.clock ?? new AutoClock(input.timeoutMs, abort);
+    const { signal } = clock;
+    const command = buildRgCommand(input);
     try {
-      const resolved = await Promise.race([
+      signal.throwIfAborted();
+      command[0] = await raceSignal(
         deps
-          .resolve(undefined, controller.signal, {
+          .resolve(undefined, signal, {
+            candidate: prepared?.cli,
             allowAutoInstall: input.allowAutoInstall === true,
           })
-          .then((cli) => ({ type: 'cli' as const, cli }))
-          .catch((error) => ({ type: 'resolve-error' as const, error })),
-        interruptResult,
-      ]);
-
-      if (resolved === 'cancel' || resolved === 'timeout') {
-        return interruptedResult();
-      }
-
-      if (resolved.type === 'resolve-error') {
-        if (
-          resolved.error instanceof AbortWaitError ||
-          controller.signal.aborted
-        ) {
-          return interruptedResult();
-        }
-
-        return emptyResult(input, currentCommand(), {
-          exitCode: 1,
-          error: toErrorMessage(resolved.error),
-        });
-      }
-
-      const cli = resolved.cli;
-
-      command = buildRgCommand(input, cli.path);
-      try {
-        const [cmd, ...args] = command;
-        // Recheck at spawn: the CLI race may settle before abort is delivered.
-        if (signal.aborted || controller.signal.aborted) {
-          return interruptedResult();
-        }
-        search = deps.spawn(cmd, args, {
-          stdio: ['ignore', 'pipe', 'pipe'],
-          cwd: input.searchPath,
-          killGraceMs: deps.killGraceMs,
-          postExitDrainMs: deps.postExitDrainMs,
-        });
-      } catch (error) {
-        return emptyResult(input, currentCommand(), {
-          exitCode: 1,
-          error: toErrorMessage(error),
-        });
-      }
-
-      const child = search.child;
-
-      let finishLimit: ((value: 'limit') => void) | undefined;
-      const limitResult = new Promise<'limit'>((resolve) => {
-        finishLimit = resolve;
+          .then((cli) => cli.path),
+        signal,
+      );
+      signal.throwIfAborted();
+      const search = deps.spawn(command[0], command.slice(1), {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        cwd: input.searchPath,
+        killGraceMs: deps.killGraceMs,
+        postExitDrainMs: deps.postExitDrainMs,
       });
-
-      const stdout = collectMatchedPaths(input, child.stdout, {
-        onOverflow: () => {
-          if (state.limitReached) return;
-          state.limitReached = true;
-          stop();
-          finishLimit?.('limit');
-        },
-      });
-      const stderr = watchStderr(child.stderr);
-      stopStdout = stdout.stop;
-      stopStderr = stderr.stop;
-
-      const completion = watchSearchCompletion(search, stop);
-      clearDone = completion.clear;
-
-      // Also handle a synchronous abort from an injected spawn implementation.
-      if (controller.signal.aborted) stop();
-
-      const ended = await Promise.race([
-        completion.done,
-        interruptResult,
-        limitResult,
-      ]);
-      const earlyStop = typeof ended === 'string';
-      let finalExit = !earlyStop ? ended : undefined;
-      let cleanupError: string | undefined;
-      if (earlyStop) {
-        // Search has ended. Do not let its deadline reclassify a limit stop
-        // while we wait for the independently bounded cleanup protocol.
-        clearTimeout(timeout);
-        removeAbort();
-        const budget = cleanupBudget({
-          killGraceMs: deps.killGraceMs,
-          postCloseDrainMs: deps.postExitDrainMs,
-          cleanupWaitMs: deps.cleanupWaitMs,
-        });
-        const remaining = Math.max(
-          0,
-          budget - (performance.now() - (stopRequestedAt ?? performance.now())),
-        );
-        const cleanup = await waitForManagedCleanup(
-          search.completed,
-          remaining,
-        );
-        if (cleanup) finalExit = cleanup;
-        else {
-          cleanupError =
-            'Search cleanup unconfirmed: cleanup wait deadline exceeded';
-        }
-      }
-      const incomplete = state.timedOut || state.cancelled;
-      const output = stdout.read();
-      const err = stderr.read();
-      const result = sliceLimit(input, output);
-      const exitCode = earlyStop
-        ? (finalExit?.code ??
-          search.readExit()?.code ??
-          INTERRUPT_EXIT_CODES[ended])
-        : (ended.code ?? 1);
-      const interrupted =
-        state.timedOut || state.cancelled || state.limitReached;
-      const exitError =
-        cleanupError ??
-        finalExit?.error ??
-        (!interrupted && finalExit?.signal
-          ? `rg terminated by signal ${finalExit.signal}`
-          : undefined);
-
-      // Native parity: exit 2 with rows already collected is a partial
-      // success (e.g. a permission-denied subtree), not a hard failure.
-      const partialByExitCode =
-        !earlyStop && ended.code === 2 && result.length > 0;
-      const failed =
-        Boolean(exitError) ||
-        (!interrupted &&
-          !partialByExitCode &&
-          exitCode !== 0 &&
-          exitCode !== 1);
-
+      return await collectSearch(input, signal, search, deps, command);
+    } catch (error) {
+      const stopped = signal.aborted || error instanceof AbortWaitError;
+      const why = stopped ? reason(signal) : undefined;
       return {
-        files: result,
-        count: result.length,
+        files: [],
+        count: 0,
         backend: 'rg',
-        truncated: state.limitReached || output.length > input.limit,
-        incomplete: incomplete || partialByExitCode || failed,
-        timedOut: state.timedOut,
-        cancelled: state.cancelled,
-        exitCode,
         command,
         cwd: input.searchPath,
-        stderr: err,
-        ...(failed
-          ? {
-              error:
-                exitError ?? (err.trim() || `rg exited with code ${exitCode}`),
-            }
-          : {}),
+        stderr: '',
+        truncated: false,
+        incomplete: stopped,
+        timedOut: why === 'timeout',
+        cancelled: why === 'cancel',
+        exitCode: why ? interruptCode[why] : 1,
+        ...(stopped ? {} : { error: toErrorMessage(error) }),
       };
-    } catch (error) {
-      return emptyResult(input, currentCommand(), {
-        exitCode: 1,
-        error: toErrorMessage(error),
-      });
     } finally {
-      clearTimeout(timeout);
-      removeAbort();
-      clearDone();
-      stopStdout();
-      stopStderr();
-      // Reader guards survive destruction; child listeners last until close/escalation.
+      clock.dispose();
     }
   };
 }

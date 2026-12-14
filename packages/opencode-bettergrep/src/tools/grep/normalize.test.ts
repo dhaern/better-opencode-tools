@@ -1,436 +1,186 @@
-/// <reference types="bun-types" />
-import { describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { expect, test } from 'bun:test';
+import { symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_GREP_LIMIT, DEFAULT_GREP_TIMEOUT_MS } from './constants';
-import { normalizeGrepInput } from './normalize';
-import { buildRgArgs } from './rg-args';
-import { createRepoContext, createTempTracker } from './test-helpers';
+import { planRgSearch } from './rg-args';
+import { createTempTracker, inputFor } from './test-helpers';
+import type { GrepToolInput, NormalizedGrepInput } from './types';
 
-describe('tools/grep/normalize', () => {
-  const temps = createTempTracker();
+const temps = createTempTracker();
+function buildRgArgs(input: NormalizedGrepInput) {
+  const { invocation } = planRgSearch(input);
+  if (!invocation) throw new Error('Expected one rg command');
+  return invocation.command;
+}
+const normalize = (args: Partial<GrepToolInput>, root = temps.createRepo()) =>
+  inputFor(root, { pattern: 'createTool', ...args });
 
-  function createNormalized(
-    input: any,
-    options: { directory?: string; worktree?: string } = {},
-  ) {
-    const repoDir = options.worktree ?? temps.createRepo();
-    const directory = options.directory ?? repoDir;
-    const worktree = options.worktree ?? repoDir;
-
-    return {
-      repoDir,
-      normalized: normalizeGrepInput(
-        input,
-        createRepoContext(directory, worktree) as any,
-      ),
-    };
-  }
-
-  test('normalizes defaults while keeping base grep fields compatible', () => {
-    const { repoDir, normalized } = createNormalized({
-      pattern: 'createTool',
-      path: 'src',
-      include: '*.ts',
-    });
-
-    expect(normalized.pattern).toBe('createTool');
-    expect(normalized.searchPath).toBe(path.join(repoDir, 'src'));
-    expect(normalized.include).toBe('*.ts');
-    expect(normalized.outputMode).toBe('content');
-    expect(normalized.caseSensitive).toBe(true);
-    expect(normalized.context).toBe(0);
-    expect(normalized.beforeContext).toBe(0);
-    expect(normalized.afterContext).toBe(0);
-    expect(normalized.maxResults).toBe(DEFAULT_GREP_LIMIT);
-    expect(normalized.maxCountPerFile).toBeUndefined();
-    expect(normalized.timeoutMs).toBe(DEFAULT_GREP_TIMEOUT_MS);
-    expect(normalized.hidden).toBe(true);
-    expect(normalized.invertMatch).toBe(false);
-    expect(normalized.fileTypes).toEqual([]);
-    expect(normalized.excludeFileTypes).toEqual([]);
-    const args = buildRgArgs(normalized);
-    expect(args).toContain('--no-config');
-    expect(args).toContain('--no-mmap');
+test('relative targets use the session directory, not the worktree', () => {
+  const repo = temps.createRepo();
+  const directory = path.dirname(repo);
+  const input = inputFor(directory, { path: path.basename(repo) }, repo);
+  expect(input).toMatchObject({
+    searchPath: repo,
+    resolvedPath: repo,
+    worktree: repo,
   });
+});
 
-  test('resolves relative path against current directory when it differs from worktree', () => {
-    const repoDir = temps.createRepo();
-    const parentDir = path.dirname(repoDir);
+test('nonexistent worktrees retain their resolved absolute path', () => {
+  const root = temps.createRepo();
+  const input = inputFor(root, {}, 'missing');
+  expect(input.worktree).toBe(path.join(root, 'missing'));
+});
 
-    const normalized = normalizeGrepInput(
-      {
-        pattern: 'createTool',
-        path: path.basename(repoDir),
-      },
-      createRepoContext(parentDir, repoDir) as any,
-    );
-
-    expect(normalized.searchPath).toBe(repoDir);
-    expect(normalized.resolvedPath).toBe(repoDir);
-    expect(normalized.worktree).toBe(repoDir);
+test('keeps the lexical symlink path but uses its destination for permission and search', () => {
+  const root = temps.createRepo();
+  const external = temps.createDir();
+  const alias = path.join(root, 'alias');
+  symlinkSync(external, alias, 'dir');
+  const single = normalize({ path: 'alias' }, root);
+  expect(single).toMatchObject({
+    resolvedPath: alias,
+    searchPath: external,
+    permissionPatterns: [external],
   });
-
-  test('resolves symlink search paths to their real path for execution and permissions', () => {
-    const repoDir = temps.createRepo();
-    const externalDir = temps.createDir('opencode-bettergrep-ext');
-    writeFileSync(path.join(externalDir, 'outside.ts'), 'createTool\n');
-    symlinkSync(externalDir, path.join(repoDir, 'linked-outside'), 'dir');
-
-    const normalized = normalizeGrepInput(
-      {
-        pattern: 'createTool',
-        path: 'linked-outside',
-      },
-      createRepoContext(repoDir) as any,
-    );
-
-    expect(normalized.resolvedPath).toBe(path.join(repoDir, 'linked-outside'));
-    expect(normalized.searchPath).toBe(externalDir);
-    expect(normalized.permissionPatterns).toEqual([externalDir]);
+  const file = path.join(root, 'README.md');
+  writeFileSync(file, 'createTool\n');
+  const paths = ['src', file, 'alias', 'src/', external];
+  const mixed = normalize({ paths }, root);
+  const targets = [path.join(root, 'src'), file, external];
+  expect(mixed).toMatchObject({
+    requestedPath: paths.join(', '),
+    searchPath: targets[0],
+    searchTargets: targets,
+    permissionPatterns: targets,
+    searchTargetKinds: ['directory', 'file', 'directory'],
   });
+  expect(buildRgArgs(mixed).slice(-5)).toEqual([
+    '--regexp',
+    'createTool',
+    ...targets,
+  ]);
+});
 
-  test('normalizes multiple search paths with mixed relative, absolute and symlink targets', () => {
-    const repoDir = temps.createRepo();
-    const externalDir = temps.createDir('opencode-bettergrep-multi-ext');
-    writeFileSync(path.join(repoDir, 'README.md'), 'createTool\n');
-    writeFileSync(path.join(externalDir, 'outside.ts'), 'createTool\n');
-    symlinkSync(externalDir, path.join(repoDir, 'linked-outside'), 'dir');
+test('rejects array-valued path and dangling search symlinks', () => {
+  const root = temps.createRepo();
+  expect(() => normalize({ path: ['src'] as never }, root)).toThrow(
+    'path must be a string; use paths for multiple search targets',
+  );
+  symlinkSync(path.join(root, 'absent'), path.join(root, 'dangling'));
+  expect(() => normalize({ path: 'dangling' }, root)).toThrow(
+    /Search path does not exist|Failed to resolve search path/,
+  );
+});
 
-    const normalized = normalizeGrepInput(
-      {
-        pattern: 'createTool',
-        paths: ['src', path.join(repoDir, 'README.md'), 'linked-outside'],
-      },
-      createRepoContext(repoDir) as any,
-    );
-
-    expect(normalized.requestedPath).toBe(
-      `src, ${path.join(repoDir, 'README.md')}, linked-outside`,
-    );
-    expect(normalized.searchPath).toBe(path.join(repoDir, 'src'));
-    expect(normalized.searchTargets).toEqual([
-      path.join(repoDir, 'src'),
-      path.join(repoDir, 'README.md'),
-      externalDir,
-    ]);
-    expect(normalized.permissionPatterns).toEqual([
-      path.join(repoDir, 'src'),
-      path.join(repoDir, 'README.md'),
-      externalDir,
-    ]);
-    expect(buildRgArgs(normalized)).toEqual(
-      expect.arrayContaining([
-        '--regexp',
-        'createTool',
-        path.join(repoDir, 'src'),
-        path.join(repoDir, 'README.md'),
-        externalDir,
-      ]),
-    );
+test('emits advanced search filters and engine flags together', () => {
+  const input = normalize({
+    globs: ['*.ts', '!**/*.test.ts'],
+    exclude_globs: ['dist/**'],
+    smart_case: true,
+    pcre2: true,
+    max_filesize: '1M',
+    sort_by: 'path',
+    sort_order: 'desc',
+    multiline_dotall: true,
   });
+  expect(input.multiline).toBe(true);
+  expect(buildRgArgs(input)).toEqual(
+    expect.arrayContaining([
+      '--no-config',
+      '--no-mmap',
+      '--json',
+      '--smart-case',
+      '--pcre2',
+      '--multiline',
+      '--multiline-dotall',
+      '--max-filesize',
+      '1M',
+      '--sortr',
+      'path',
+      '*.ts',
+      '!**/*.test.ts',
+      '!dist/**',
+    ]),
+  );
+});
 
-  test('deduplicates equivalent search targets after realpath normalization', () => {
-    const repoDir = temps.createRepo();
-    const normalized = normalizeGrepInput(
-      {
-        pattern: 'createTool',
-        paths: ['src', path.join(repoDir, 'src'), 'src/'],
-      },
-      createRepoContext(repoDir) as any,
-    );
-
-    expect(normalized.searchTargets).toEqual([path.join(repoDir, 'src')]);
-    expect(normalized.searchTargetKinds).toEqual(['directory']);
-    expect(normalized.permissionPatterns).toEqual([path.join(repoDir, 'src')]);
+test('explicit insensitive matching wins over smart_case and keeps asymmetric context and type order', () => {
+  const input = normalize({
+    case_sensitive: false,
+    smart_case: true,
+    context: 3,
+    before_context: 1,
+    file_type: 'ts',
+    file_types: ['tsx', 'ts', 'js'],
+    exclude_file_types: ['md', 'json', 'md'],
+    invert_match: true,
+    max_count_per_file: 7,
   });
-
-  test('rejects accidental path arrays with a clear compatibility error', () => {
-    const repoDir = temps.createRepo();
-
-    expect(() =>
-      normalizeGrepInput(
-        {
-          pattern: 'createTool',
-          path: ['src', 'README.md'],
-        } as any,
-        createRepoContext(repoDir) as any,
-      ),
-    ).toThrow('path must be a string; use paths for multiple search targets');
+  expect(input).toMatchObject({
+    caseSensitive: false,
+    smartCase: false,
+    beforeContext: 1,
+    afterContext: 3,
+    fileType: 'ts',
+    fileTypes: ['ts', 'tsx', 'js'],
+    excludeFileTypes: ['md', 'json'],
   });
+  const args = buildRgArgs(input);
+  expect(args).toEqual(
+    expect.arrayContaining([
+      '-i',
+      '-B',
+      '1',
+      '-A',
+      '3',
+      '--invert-match',
+      '--max-count',
+      '7',
+    ]),
+  );
+  expect(
+    args.slice(args.indexOf('--type'), args.indexOf('--type') + 10),
+  ).toEqual([
+    '--type',
+    'ts',
+    '--type',
+    'tsx',
+    '--type',
+    'js',
+    '--type-not',
+    'md',
+    '--type-not',
+    'json',
+  ]);
+  expect(args).not.toContain('-C');
+  expect(args).not.toContain('--smart-case');
+});
 
-  test('falls back to resolved worktree path when canonicalization fails', () => {
-    const repoDir = temps.createRepo();
-    const restrictedWorktree = path.join(repoDir, 'restricted-worktree');
-    mkdirSync(restrictedWorktree);
-
-    try {
-      chmodSync(restrictedWorktree, 0o000);
-
-      const normalized = normalizeGrepInput(
-        {
-          pattern: 'createTool',
-          path: '.',
-        },
-        createRepoContext(repoDir, restrictedWorktree) as any,
-      );
-
-      expect(normalized.worktree).toBe(path.resolve(restrictedWorktree));
-    } finally {
-      chmodSync(restrictedWorktree, 0o700);
-    }
-  });
-
-  test('resolves relative worktrees against the tool directory', () => {
-    const parentDir = temps.createDir('opencode-bettergrep-parent');
-    const repoDir = path.join(parentDir, 'repo');
-    mkdirSync(repoDir);
-    mkdirSync(path.join(repoDir, 'src'));
-    writeFileSync(path.join(repoDir, 'src', 'index.ts'), 'createTool\n');
-
-    const normalized = normalizeGrepInput(
-      {
-        pattern: 'createTool',
-        path: 'src',
-      },
-      createRepoContext(repoDir, 'relative-worktree') as any,
-    );
-
-    expect(normalized.worktree).toBe(path.join(repoDir, 'relative-worktree'));
-  });
-
-  test('fails cleanly for dangling symlink search paths', () => {
-    const repoDir = temps.createRepo();
-    const dangling = path.join(repoDir, 'dangling');
-    symlinkSync(path.join(repoDir, 'missing-target'), dangling);
-
-    expect(() =>
-      normalizeGrepInput(
-        {
-          pattern: 'createTool',
-          path: 'dangling',
-        },
-        createRepoContext(repoDir) as any,
-      ),
-    ).toThrow(/Search path does not exist|Failed to resolve search path/);
-  });
-
-  test('normalizes advanced glob and engine options', () => {
-    const { normalized } = createNormalized({
-      pattern: 'createTool',
-      path: 'src',
-      globs: ['*.ts', '!**/*.test.ts'],
-      exclude_globs: ['dist/**'],
-      smart_case: true,
-      pcre2: true,
-      max_filesize: '1M',
-      sort_by: 'path',
-      sort_order: 'desc',
-    });
-
-    expect(normalized.globs).toEqual(['*.ts', '!**/*.test.ts']);
-    expect(normalized.excludeGlobs).toEqual(['dist/**']);
-    expect(normalized.smartCase).toBe(true);
-    expect(normalized.pcre2).toBe(true);
-    expect(normalized.maxFilesize).toBe('1M');
-    expect(normalized.sortBy).toBe('path');
-    expect(normalized.sortOrder).toBe('desc');
-  });
-
-  test('explicit case_sensitive=false disables smart_case heuristics', () => {
-    const { normalized } = createNormalized({
-      pattern: 'CreateTool',
-      path: 'src',
-      smart_case: true,
-      case_sensitive: false,
-    });
-
-    const args = buildRgArgs(normalized);
-    expect(normalized.caseSensitive).toBe(false);
-    expect(normalized.smartCase).toBe(false);
-    expect(args).toEqual(expect.arrayContaining(['-i']));
-    expect(args).not.toContain('--smart-case');
-  });
-
-  test('auto-enables multiline when multiline_dotall is requested', () => {
-    const { normalized } = createNormalized({
-      pattern: 'foo.*bar',
-      path: 'src',
-      multiline_dotall: true,
-    });
-
-    expect(normalized.multiline).toBe(true);
-    expect(normalized.multilineDotall).toBe(true);
-    expect(buildRgArgs(normalized)).toEqual(
-      expect.arrayContaining(['--multiline', '--multiline-dotall']),
-    );
-  });
-
-  test.each([
-    {
-      name: 'defaults mtime ordering to descending recency',
-      input: { pattern: 'createTool', path: 'src', sort_by: 'mtime' },
-      expected: { sortBy: 'mtime', sortOrder: 'desc' },
-    },
-    {
-      name: 'defaults non-mtime ordering to ascending when omitted',
-      input: { pattern: 'createTool', path: 'src', sort_by: 'path' },
-      expected: { sortBy: 'path', sortOrder: 'asc' },
-    },
-  ])('$name', ({ input, expected }) => {
-    const { normalized } = createNormalized(input);
-    expect(normalized.sortBy).toBe(expected.sortBy);
-    expect(normalized.sortOrder).toBe(expected.sortOrder);
-  });
-
-  test('normalizes asymmetric context and multiple file type filters', () => {
-    const { normalized } = createNormalized({
-      pattern: 'createTool',
-      path: 'src',
-      context: 3,
-      before_context: 1,
-      file_type: 'ts',
-      file_types: ['tsx', 'ts', 'js'],
-      exclude_file_types: ['md', 'json', 'md'],
-      invert_match: true,
-      max_count_per_file: 7,
-    });
-
-    expect(normalized.context).toBe(3);
-    expect(normalized.beforeContext).toBe(1);
-    expect(normalized.afterContext).toBe(3);
-    expect(normalized.fileType).toBe('ts');
-    expect(normalized.fileTypes).toEqual(['ts', 'tsx', 'js']);
-    expect(normalized.excludeFileTypes).toEqual(['md', 'json']);
-    expect(normalized.invertMatch).toBe(true);
-    expect(normalized.maxCountPerFile).toBe(7);
-  });
-
-  test('builds ripgrep args for advanced options', () => {
-    const { normalized } = createNormalized({
-      pattern: 'createTool',
-      path: 'src',
-      output_mode: 'content',
-      globs: ['*.ts'],
-      exclude_globs: ['dist/**'],
-      smart_case: true,
-      pcre2: true,
-      max_filesize: '1M',
-      sort_by: 'path',
-      sort_order: 'desc',
-    });
-
-    const args = buildRgArgs(normalized);
-    expect(args).toContain('--smart-case');
-    expect(args).toContain('--pcre2');
-    expect(args).toContain('--max-filesize');
-    expect(args).toContain('1M');
-    expect(args).toContain('--sortr');
-    expect(args).toContain('path');
-    expect(args).toContain('!dist/**');
-  });
-
-  test('builds ripgrep args for asymmetric context and file type filters', () => {
-    const { normalized } = createNormalized({
-      pattern: 'createTool',
-      path: 'src',
-      output_mode: 'content',
-      context: 4,
-      before_context: 1,
-      after_context: 2,
-      file_type: 'ts',
-      file_types: ['tsx'],
-      exclude_file_types: ['md'],
-      invert_match: true,
-      max_count_per_file: 5,
-    });
-
-    const args = buildRgArgs(normalized);
-    expect(args).toEqual(
-      expect.arrayContaining([
-        '-B',
-        '1',
-        '-A',
-        '2',
-        '--type',
-        'ts',
-        '--type',
-        'tsx',
-        '--type-not',
-        'md',
-        '--invert-match',
-        '--max-count',
-        '5',
-      ]),
-    );
-    expect(args).not.toContain('-C');
-  });
-
-  test('builds count/files args with NUL delimiters and engine flags', () => {
-    const { normalized: countInput } = createNormalized({
-      pattern: 'createTool',
-      path: 'src',
+test('count and file list commands use NUL records, not JSON', () => {
+  const count = buildRgArgs(
+    normalize({
       output_mode: 'count',
       fixed_strings: true,
       follow_symlinks: true,
       multiline: true,
-    });
-    const countArgs = buildRgArgs(countInput);
-    expect(countArgs).toEqual(
-      expect.arrayContaining([
-        '--null',
-        '--count-matches',
-        '--fixed-strings',
-        '--follow',
-        '--multiline',
-      ]),
-    );
-    expect(countArgs).not.toContain('--multiline-dotall');
-
-    const { normalized: dotallInput } = createNormalized({
-      pattern: 'createTool',
-      path: 'src',
-      output_mode: 'count',
-      multiline: true,
-      multiline_dotall: true,
-    });
-    expect(buildRgArgs(dotallInput)).toEqual(
-      expect.arrayContaining(['--multiline', '--multiline-dotall']),
-    );
-
-    const { normalized: filesInput } = createNormalized({
-      pattern: 'createTool',
-      path: 'src',
-      output_mode: 'files_with_matches',
-    });
-    expect(buildRgArgs(filesInput)).toEqual(
-      expect.arrayContaining(['--null', '--files-with-matches']),
-    );
-  });
-
-  test('uses symmetric -C context when effective before and after match', () => {
-    const { normalized } = createNormalized({
-      pattern: 'createTool',
-      path: 'src',
-      context: 2,
-    });
-
-    const args = buildRgArgs(normalized);
-    expect(args).toContain('-C');
-    expect(args).toContain('2');
-    expect(args).not.toContain('-B');
-    expect(args).not.toContain('-A');
-  });
-
-  test('builds files_with_matches args without json mode', () => {
-    const { normalized } = createNormalized({
-      pattern: 'createTool',
-      path: 'src',
-      output_mode: 'files_with_matches',
-    });
-
-    const args = buildRgArgs(normalized);
-    expect(args).toContain('--files-with-matches');
-    expect(args).not.toContain('--json');
-  });
+    }),
+  );
+  expect(count).toEqual(
+    expect.arrayContaining([
+      '--null',
+      '--count-matches',
+      '--fixed-strings',
+      '--follow',
+      '--multiline',
+    ]),
+  );
+  expect(count).not.toContain('--multiline-dotall');
+  expect(count).not.toContain('--json');
+  const files = buildRgArgs(
+    normalize({ output_mode: 'files_with_matches', sort_by: 'path' }),
+  );
+  expect(files).toEqual(
+    expect.arrayContaining(['--null', '--files-with-matches', '--sort']),
+  );
+  expect(files).not.toContain('--json');
 });

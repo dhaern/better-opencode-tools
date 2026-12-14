@@ -10,15 +10,14 @@ import {
   sniffMime,
 } from './attachments';
 import {
+  ATTACHMENT_DATA_URL_NOTE,
   FAST_PATH_MAX_BYTES,
   MAX_EMBEDDED_ATTACHMENT_BYTES,
   SAMPLE_BYTES,
 } from './constants';
-import { formatDirectoryResult, readDirectory } from './directory-reader';
+import { readDirectory } from './directory-reader';
 import {
   buildDirectoryMetadata,
-  buildImageMetadata,
-  buildPdfMetadata,
   buildStaticMetadata,
   buildTextMetadata,
   escapeStructuredSingleLineValue,
@@ -102,15 +101,6 @@ export async function executeRead(input: {
     filePath: resolvedPath,
     ...(realPath ? { realPath } : {}),
   };
-  const done = (
-    output: string,
-    metadata: Record<string, unknown>,
-    attachments?: ReadExecutionResult['attachments'],
-  ): ReadExecutionResult => ({
-    output,
-    metadata,
-    ...(attachments ? { attachments } : {}),
-  });
 
   if (!inspection.exists) {
     const suggestions = (await listSimilarPaths(readPath))
@@ -124,6 +114,11 @@ export async function executeRead(input: {
   if (inspection.kind === 'directory') {
     signal?.throwIfAborted();
     assertSameTarget(inspection, await stat(readPath), (s) => s.isDirectory());
+    if (args.offset < 0) {
+      throw new Error(
+        `A negative offset only works for files, and ${escapeStructuredSingleLineValue(resolvedPath)} is a directory`,
+      );
+    }
     const directory = await readDirectory(
       readPath,
       args.offset,
@@ -131,10 +126,10 @@ export async function executeRead(input: {
       { displayPath: resolvedPath, outputLimits },
       signal,
     );
-    return done(
-      formatDirectoryResult(directory),
-      buildDirectoryMetadata(pathInfo, directory),
-    );
+    return {
+      output: directory.formattedOutput,
+      metadata: buildDirectoryMetadata(pathInfo, directory),
+    };
   }
 
   if (inspection.kind === 'special') {
@@ -164,18 +159,30 @@ export async function executeRead(input: {
     const { bytesRead } = await handle.read(sampleBuffer, 0, SAMPLE_BYTES, 0);
     signal?.throwIfAborted();
     const sample = sampleBuffer.subarray(0, bytesRead);
-    const mime = sniffMime(sample);
+    const mime = sniffMime(sample, handleStat.size);
 
     if (mime) {
-      // Images and PDFs are embedded from the verified descriptor with one
-      // bounded read; image dimensions come from the same bytes.
       const bytes = await readBoundedBytes(
         handle,
         MAX_EMBEDDED_ATTACHMENT_BYTES,
         signal,
         handleStat.size,
       );
-      const attachments = [dataAttachment(resolvedPath, mime, bytes)];
+      const embedded = (
+        output: string,
+        kind: string,
+        preview: string,
+        details: object,
+      ) => ({
+        output,
+        metadata: {
+          ...buildStaticMetadata({ ...pathInfo, kind }, preview, false),
+          ...details,
+          attachment_support: 'embedded',
+          attachment_note: ATTACHMENT_DATA_URL_NOTE,
+        },
+        attachments: [dataAttachment(resolvedPath, mime, bytes)],
+      });
       if (mime === 'application/pdf') {
         // pdfinfo takes a path argument; metadata-only, so a path-based
         // probe is acceptable.
@@ -183,33 +190,50 @@ export async function executeRead(input: {
           ...(await readPdf(readPath, signal)),
           path: resolvedPath,
         };
-        return done(
+        return embedded(
           formatPdfResult(pdf),
-          buildPdfMetadata(pathInfo, pdf),
-          attachments,
+          pdf.kind,
+          pdf.pageCount === undefined
+            ? 'PDF metadata extracted'
+            : `PDF metadata extracted (${pdf.pageCount} pages)`,
+          { page_count: pdf.pageCount },
         );
       }
-      const image = {
-        kind: 'image' as const,
-        path: resolvedPath,
-        mime,
-        sizeBytes: handleStat.size,
-        ...imageDimensions(mime, bytes),
-      };
-      return done(
-        formatImageInfoResult(image),
-        buildImageMetadata(pathInfo, image),
-        attachments,
+      const [kind] = mime.split('/');
+      if (kind !== 'image') {
+        const output = `${kind === 'audio' ? 'Audio' : 'Video'} read successfully`;
+        return embedded(output, kind, output, {
+          mime,
+          size_bytes: bytes.length,
+        });
+      }
+      const { width, height } = imageDimensions(mime, bytes);
+      return embedded(
+        formatImageInfoResult({
+          kind,
+          path: resolvedPath,
+          mime,
+          sizeBytes: handleStat.size,
+          width,
+          height,
+        }),
+        kind,
+        `Image metadata extracted: ${escapeStructuredSingleLineValue(resolvedPath)}`,
+        { mime, size_bytes: handleStat.size, width, height },
       );
     }
 
     const notebook = isNotebookPath(resolvedPath);
     if (!notebook && isProbablyBinary(resolvedPath, sample)) {
       const output = `Binary file detected: ${escapeStructuredSingleLineValue(resolvedPath)}`;
-      return done(
+      return {
         output,
-        buildStaticMetadata({ ...pathInfo, kind: 'binary' }, output, false),
-      );
+        metadata: buildStaticMetadata(
+          { ...pathInfo, kind: 'binary' },
+          output,
+          false,
+        ),
+      };
     }
 
     const text = notebook
@@ -243,10 +267,10 @@ export async function executeRead(input: {
       );
     }
     const rendered = renderTextResult(visible, outputLimits);
-    return done(
-      rendered.output,
-      buildTextMetadata(pathInfo, visible, rendered),
-    );
+    return {
+      output: rendered.output,
+      metadata: buildTextMetadata(pathInfo, visible, rendered),
+    };
   } finally {
     // Readers use positioned operations and never take ownership of this
     // descriptor, so the engine performs the single close here.

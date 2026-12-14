@@ -9,13 +9,15 @@ import {
   stat,
 } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import type { StagedBinary } from '@better-opencode/internal/rg/archive';
+import {
+  InvalidCachedBinaryError,
+  serializeMetadata,
+} from '@better-opencode/internal/rg/cache-paths';
 import type { lock } from 'proper-lockfile';
 import { raceSignal, throwIfAborted } from '../../utils/abort';
-import { InvalidCachedBinaryError, writeMetadataFile } from './install-io';
-import {
-  type InstalledRipgrepMetadata,
-  validateCachedBinaryAsync,
-} from './rg-cache';
+import { writeMetadataFile } from './install-io';
+import { validateCachedBinaryAsync } from './rg-cache';
 
 // Lock only during publication; release late acquisitions after abort.
 const LOCK_STALE_MS = 60_000;
@@ -78,15 +80,8 @@ async function withInstallLock<T>(
   }
 }
 
-export interface PublishStagedBinaryInput {
-  dir: string;
-  final: string;
-  metadata: string;
-  staged: string;
-  version: string;
-  assetName: string;
-  archiveSha256: string;
-  binarySha256: string;
+/** @internal */
+export interface PublishStagedBinaryInput extends StagedBinary {
   /** Test seam for exercising cancellation during the metadata write. */
   writeMetadata?: (file: string, contents: string) => Promise<void>;
   /** Test seam for deterministic lock compromise reporting. */
@@ -96,8 +91,8 @@ export interface PublishStagedBinaryInput {
 /**
  * Publishes a staged binary under the cross-process install lock. An
  * existing INVALID cache is repaired here — under the lock — instead of
- * being left behind to block publication. Exported for deterministic
- * concurrency/abort testing without network access.
+ * being left behind to block publication.
+ * @internal
  */
 export async function publishStagedBinary(
   input: PublishStagedBinaryInput,
@@ -170,15 +165,7 @@ export async function publishStagedBinary(
           const writeMetadata =
             input.writeMetadata ??
             ((file, contents) => writeMetadataFile(file, contents, lockSignal));
-          await writeMetadata(
-            temporary,
-            JSON.stringify({
-              version: input.version,
-              assetName: input.assetName,
-              archiveSha256: input.archiveSha256,
-              binarySha256: input.binarySha256,
-            } satisfies InstalledRipgrepMetadata),
-          );
+          await writeMetadata(temporary, serializeMetadata(input));
           // The abort race lands exactly here: a signal fired while the
           // metadata write was pending must stop publication before the
           // first rename makes anything visible.

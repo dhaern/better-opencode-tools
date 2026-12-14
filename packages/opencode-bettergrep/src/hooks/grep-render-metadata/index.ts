@@ -1,3 +1,4 @@
+import { fillPatternTitle } from '@better-opencode/internal/host/title';
 import {
   FILE_SUMMARY_RE_SOURCE,
   MATCH_SUMMARY_RE_SOURCE,
@@ -84,13 +85,7 @@ export function createGrepRenderMetadataHook() {
       }
       output.metadata = metadata;
 
-      if (
-        (typeof output.title !== 'string' || output.title.length === 0) &&
-        typeof input.args?.pattern === 'string' &&
-        input.args.pattern.length > 0
-      ) {
-        output.title = sanitizeTitle(input.args.pattern);
-      }
+      fillPatternTitle(output, input.args?.pattern, sanitizeTitle);
     },
   };
 }

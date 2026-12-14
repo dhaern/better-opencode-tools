@@ -1,11 +1,15 @@
-/// <reference types="bun-types" />
-import { afterEach, mock, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
+import { mock, test } from 'bun:test';
+import { type ChildProcess, spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { resetGrepCliResolverForTests } from './resolver';
-import type { GrepSearchResult } from './types';
+import { PassThrough } from 'node:stream';
+import { createRepoContext } from '@better-opencode/internal/test/host';
+import { normalizeGrepInput } from './normalize';
+import { createEmptyResult } from './result-utils';
+import type { GrepProcess } from './runtime';
+import type { GrepSearchResult, GrepToolInput } from './types';
+
+export { createExecutionContext } from '@better-opencode/internal/test/host';
+export { createTempTracker } from '@better-opencode/internal/test/workspace';
 
 const grepVersion = spawnSync('grep', ['--version'], {
   encoding: 'utf8',
@@ -15,108 +19,54 @@ export const hasGnuGrep =
   grepVersion.status === 0 && /GNU grep/.test(grepVersion.stdout);
 export const testGnuGrep = hasGnuGrep ? test : test.skip;
 
-function createTempPath(prefix: string): string {
-  return path.join(
-    os.tmpdir(),
-    `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-  );
-}
-
-export function createTempDir(prefix = 'opencode-bettergrep'): string {
-  const dir = createTempPath(prefix);
-  mkdirSync(dir, { recursive: true });
-  return dir;
-}
-
-export function createTempRepo(): string {
-  const dir = createTempDir('opencode-bettergrep');
-  mkdirSync(path.join(dir, 'src'), { recursive: true });
-  writeFileSync(
-    path.join(dir, 'src', 'example.ts'),
-    [
-      "import { createTool } from './tool';",
-      'const target = createTool();',
-      'export { target };',
-      '',
-    ].join('\n'),
-  );
-  return dir;
-}
-
-export function createTempTracker(options: { resetResolver?: boolean } = {}) {
-  const tempDirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of tempDirs.splice(0)) {
-      rmSync(dir, { recursive: true, force: true });
-    }
-
-    if (options.resetResolver) {
-      resetGrepCliResolverForTests();
-    }
-
-    mock.restore();
-  });
-
-  return {
-    add<T extends string>(dir: T): T {
-      tempDirs.push(dir);
-      return dir;
-    },
-    createDir(prefix?: string): string {
-      const dir = createTempDir(prefix);
-      tempDirs.push(dir);
-      return dir;
-    },
-    createRepo(): string {
-      const dir = createTempRepo();
-      tempDirs.push(dir);
-      return dir;
-    },
+export function stubProcess() {
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const exit = Promise.withResolvers<number>();
+  const kill = mock<GrepProcess['kill']>(() => true);
+  const pipes: Pick<
+    ChildProcess,
+    'stdout' | 'stderr' | 'exitCode' | 'signalCode'
+  > = { stdout, stderr, exitCode: null, signalCode: null };
+  const proc: GrepProcess = {
+    proc: pipes as ChildProcess,
+    exitCode: null,
+    exited: exit.promise,
+    kill,
+    stdout: async () => '',
+    stderr: async () => '',
   };
+  return { proc, stdout, stderr, exit, kill };
 }
 
-export function createRepoContext(directory: string, worktree = directory) {
-  return {
-    directory,
-    worktree,
-  } as const;
-}
-
-export function createExecutionContext(
-  directory: string,
-  worktree = directory,
+export function inputFor(
+  root: string,
+  args: Partial<GrepToolInput> = {},
+  worktree = root,
 ) {
-  return {
-    ask: mock(async () => undefined),
-    metadata: mock(() => undefined),
-    abort: new AbortController().signal,
-    directory,
-    worktree,
-    sessionID: 'session-1',
-    messageID: 'message-1',
-    agent: 'explorer',
-  } as const;
-}
-
-export function createTextStream(chunks: string[]): ReadableStream<Uint8Array> {
-  const encoder = new TextEncoder();
-  return new ReadableStream({
-    start(controller) {
-      for (const chunk of chunks) {
-        controller.enqueue(encoder.encode(chunk));
-      }
-      controller.close();
-    },
-  });
+  return normalizeGrepInput(
+    { pattern: 'needle', ...args },
+    createRepoContext(root, worktree),
+  );
 }
 
 export function buildResult(directory: string): GrepSearchResult {
+  const input = inputFor(directory, { pattern: 'createTool' });
+  const src = path.join(directory, 'src');
   return {
+    ...createEmptyResult(input, [
+      'rg',
+      '--json',
+      '--regexp',
+      input.pattern,
+      src,
+    ]),
+    totalMatches: 1,
+    totalFiles: 1,
     files: [
       {
         file: 'src/example.ts',
-        absolutePath: path.join(directory, 'src', 'example.ts'),
+        absolutePath: path.join(src, 'example.ts'),
         matchCount: 1,
         matches: [
           {
@@ -129,35 +79,10 @@ export function buildResult(directory: string): GrepSearchResult {
                 text: "import { createTool } from './tool';",
               },
             ],
-            after: [
-              {
-                lineNumber: 3,
-                text: 'export { target };',
-              },
-            ],
+            after: [{ lineNumber: 3, text: 'export { target };' }],
           },
         ],
       },
     ],
-    totalMatches: 1,
-    totalFiles: 1,
-    outputMode: 'content',
-    matchKind: 'match',
-    truncated: false,
-    limitReached: false,
-    timedOut: false,
-    cancelled: false,
-    exitCode: 0,
-    retryCount: 0,
-    command: [
-      'rg',
-      '--json',
-      '--regexp',
-      'createTool',
-      path.join(directory, 'src'),
-    ],
-    cwd: directory,
-    stderr: '',
-    warnings: [],
   };
 }

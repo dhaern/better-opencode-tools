@@ -3,6 +3,7 @@ import {
   stat as statAsyncFs,
 } from 'node:fs/promises';
 import path from 'node:path';
+import { slash } from '@better-opencode/internal/host/paths';
 import {
   DEFAULT_GLOB_LIMIT,
   DEFAULT_GLOB_TIMEOUT_MS,
@@ -43,8 +44,7 @@ function hasMagic(value: string): boolean {
 }
 
 function normalizeRelativePattern(pattern: string): string {
-  let normalized =
-    process.platform === 'win32' ? pattern.replace(/\\/g, '/') : pattern;
+  let normalized = process.platform === 'win32' ? slash(pattern) : pattern;
   while (normalized.startsWith('./')) {
     normalized = normalized.slice(2);
   }
@@ -83,14 +83,6 @@ async function realpathAsync(file: string, requested: string): Promise<string> {
       `Failed to resolve search path: ${requested} (${error instanceof Error ? error.message : String(error)})`,
     );
   }
-}
-
-export function containsPath(root: string, target: string): boolean {
-  const rel = path.relative(path.resolve(root), path.resolve(target));
-  return (
-    rel === '' ||
-    (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
-  );
 }
 
 export interface ResolvedGlobScope {

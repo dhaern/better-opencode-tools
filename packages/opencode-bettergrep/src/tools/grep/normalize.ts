@@ -30,37 +30,13 @@ function clampInteger(
 }
 
 function cleanOptionalString(value: unknown): string | undefined {
-  if (typeof value !== 'string') {
-    return undefined;
-  }
-
-  return value.trim().length > 0 ? value : undefined;
+  return typeof value === 'string' && value.trim() ? value : undefined;
 }
 
 function cleanStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  return value
-    .map((item) => cleanOptionalString(item))
-    .filter((item): item is string => Boolean(item));
-}
-
-function uniqueStrings(values: Iterable<string | undefined>): string[] {
-  const seen = new Set<string>();
-  const normalized: string[] = [];
-
-  for (const value of values) {
-    if (!value || seen.has(value)) {
-      continue;
-    }
-
-    seen.add(value);
-    normalized.push(value);
-  }
-
-  return normalized;
+  return Array.isArray(value)
+    ? value.filter((item) => cleanOptionalString(item) !== undefined)
+    : [];
 }
 
 const realpath = realpathSync.native ?? realpathSync;
@@ -144,7 +120,7 @@ export function normalizeGrepInput(
   }
   const requestedTargets =
     rawTargets.length > 0
-      ? uniqueStrings(rawTargets)
+      ? [...new Set(rawTargets)]
       : [cleanOptionalString(args.path) ?? '.'];
   const normalizedTargets: Array<ReturnType<typeof normalizeSearchTarget>> = [];
   const normalizedPaths = new Set<string>();
@@ -184,13 +160,8 @@ export function normalizeGrepInput(
     MAX_GREP_CONTEXT,
   );
   const fileType = cleanOptionalString(args.file_type);
-  const fileTypes = uniqueStrings([
-    fileType,
-    ...cleanStringArray(args.file_types),
-  ]);
-  const excludeFileTypes = uniqueStrings(
-    cleanStringArray(args.exclude_file_types),
-  );
+  const fileTypes = cleanStringArray(args.file_types);
+  if (fileType) fileTypes.unshift(fileType);
 
   const multilineDotall = args.multiline_dotall === true;
   const multiline = args.multiline === true || multilineDotall;
@@ -233,8 +204,8 @@ export function normalizeGrepInput(
     multilineDotall,
     pcre2: args.pcre2 === true,
     fileType,
-    fileTypes,
-    excludeFileTypes,
+    fileTypes: [...new Set(fileTypes)],
+    excludeFileTypes: [...new Set(cleanStringArray(args.exclude_file_types))],
     maxFilesize: cleanOptionalString(args.max_filesize),
     sortBy: args.sort_by ?? DEFAULT_SORT_BY,
     sortOrder: args.sort_order ?? (args.sort_by === 'mtime' ? 'desc' : 'asc'),

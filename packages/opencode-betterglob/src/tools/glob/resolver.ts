@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+import { createInstallFlight } from '@better-opencode/internal/rg/install-flight';
 import which from 'which';
 import { AbortWaitError, raceSignal } from '../../utils/abort';
 import { logAsync } from '../../utils/logger';
@@ -10,12 +12,17 @@ import { validatedStamps } from '../../utils/stamped-probe';
 import { RG_BINARY } from './constants';
 import { installLatestStableRipgrep } from './downloader';
 import { fileStamp } from './install-io';
-import { getInstalledRipgrepPathAsync, probeRipgrepVersion } from './rg-cache';
+import {
+  cacheStamp,
+  getInstalledRipgrepAsync,
+  probeRipgrepVersion,
+} from './rg-cache';
 
 export interface ResolvedGlobCli {
   path: string;
   backend: 'rg';
   source: 'system-rg' | 'managed-rg' | 'missing-rg';
+  stamp?: string;
 }
 
 interface GlobResolverDependencies {
@@ -39,14 +46,7 @@ interface GlobResolverDependencies {
   ) => void | Promise<void>;
 }
 
-interface SharedAutoInstallState {
-  promise: Promise<ResolvedGlobCli>;
-  controller: AbortController;
-  waiters: number;
-  settled: boolean;
-}
-
-let state: SharedAutoInstallState | null = null;
+const installs = createInstallFlight(installWithDiagnostics, race);
 const PROBE_TIMEOUT_MS = 5_000;
 const DEFAULT_DEPS: GlobResolverDependencies = {};
 
@@ -54,7 +54,8 @@ async function defaultFindExecutableAsync(
   name: string,
 ): Promise<string | null> {
   try {
-    return await which(name, { nothrow: true });
+    const file = await which(name, { nothrow: true });
+    return file ? resolve(file) : null;
   } catch (error) {
     if (isMissingExecutableError(error)) return null;
     throw error;
@@ -105,35 +106,37 @@ export async function resolveGlobCliAsync(
   const stamp =
     system && deps === DEFAULT_DEPS ? await fileStamp(system) : undefined;
   const key = stamp && `system:${system}:${stamp}`;
-  if (system && key && validatedStamps.has(key)) {
-    if (signal?.aborted) throw new AbortWaitError();
-    return { path: system, backend: 'rg', source: 'system-rg' };
-  }
-
+  if (signal?.aborted) throw new AbortWaitError();
   // Validation and installation run supervised; a validated search does not.
-  await race(
-    (deps.ensureSupervisorRuntimeAsync ?? ensureSupervisorRuntime)(signal),
-    signal,
-  );
-  if (system && (await race(validate(system, signal), signal))) {
-    if (key && stamp === (await fileStamp(system))) {
+  const cached = key && validatedStamps.has(key);
+  if (!cached) {
+    await race(
+      (deps.ensureSupervisorRuntimeAsync ?? ensureSupervisorRuntime)(signal),
+      signal,
+    );
+  }
+  if (system && (cached || (await race(validate(system, signal), signal)))) {
+    const cli: ResolvedGlobCli = {
+      path: system,
+      backend: 'rg',
+      source: 'system-rg',
+    };
+    if (key && (cached || stamp === (await fileStamp(system)))) {
       validatedStamps.add(key);
+      cli.stamp = stamp;
     }
-    return { path: system, backend: 'rg', source: 'system-rg' };
+    return cli;
   }
 
-  const installed = deps.getInstalledRipgrepPathAsync
-    ? await race(deps.getInstalledRipgrepPathAsync(signal), signal)
-    : await getInstalledRipgrepPathAsync(signal);
-  if (installed) {
-    return { path: installed, backend: 'rg', source: 'managed-rg' };
+  if (deps.getInstalledRipgrepPathAsync) {
+    const path = await race(deps.getInstalledRipgrepPathAsync(signal), signal);
+    if (path) return { path, backend: 'rg', source: 'managed-rg' };
+  } else {
+    const installed = await getInstalledRipgrepAsync(signal);
+    if (installed) return { ...installed, backend: 'rg', source: 'managed-rg' };
   }
 
   return { path: RG_BINARY, backend: 'rg', source: 'missing-rg' };
-}
-
-function isResolved(cli: ResolvedGlobCli): boolean {
-  return cli.source !== 'missing-rg';
 }
 
 function isAbortLike(error: unknown): boolean {
@@ -147,92 +150,68 @@ function race<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   return raceSignal(promise, signal, { reason: () => new AbortWaitError() });
 }
 
-function release(current: SharedAutoInstallState): void {
-  current.waiters = Math.max(0, current.waiters - 1);
-
-  if (current.waiters > 0 || current.settled) return;
-  if (state === current) state = null;
-  current.controller.abort();
-}
-
-function wait(
-  current: SharedAutoInstallState,
-  signal?: AbortSignal,
+async function installWithDiagnostics(
+  deps: GlobResolverDependencies,
+  signal: AbortSignal,
 ): Promise<ResolvedGlobCli> {
-  current.waiters += 1;
-  let released = false;
-  const done = () => {
-    if (released) return;
-    released = true;
-    release(current);
-  };
-
-  return race(current.promise, signal).finally(done);
-}
-
-function create(deps: GlobResolverDependencies): SharedAutoInstallState {
   const install = deps.installLatestStableRipgrep ?? installLatestStableRipgrep;
-  const controller = new AbortController();
-  let current!: SharedAutoInstallState;
-  const promise = Promise.resolve().then(async () => {
-    try {
-      return {
-        path: await install(controller.signal),
-        backend: 'rg' as const,
-        source: 'managed-rg' as const,
-      };
-    } catch (error) {
-      if (isSupervisorError(error)) throw error;
-      if (isAbortLike(error) || controller.signal.aborted)
-        throw new AbortWaitError();
+  try {
+    return {
+      path: await install(signal),
+      backend: 'rg',
+      source: 'managed-rg',
+    };
+  } catch (error) {
+    if (isSupervisorError(error)) throw error;
+    if (isAbortLike(error) || signal.aborted) throw new AbortWaitError();
 
-      const logger = deps.logger ?? logAsync;
-      try {
-        const detail = error instanceof Error ? error.message : String(error);
-        const logged = logger(
-          'ripgrep auto-install failed and no fallback is allowed.',
-          { error: detail },
-          controller.signal,
-        );
-        await race(Promise.resolve(logged), controller.signal);
-      } catch {
-        // Logging must not mask the installation failure; late failures are
-        // observed by race even when the last waiter has cancelled.
-      }
-      let checked = '';
-      try {
-        const find = deps.findExecutableAsync ?? defaultFindExecutableAsync;
-        const system = await race(
-          find(RG_BINARY, controller.signal),
-          controller.signal,
-        );
-        checked = ` Checked: ${system ? `system rg at ${system} failed its --version check` : 'system rg not found on PATH'}; no valid managed rg.`;
-      } catch {
-        // The lookup only adds detail; the installation failure is reported regardless.
-      }
-      throw new Error(
-        `ripgrep (rg) is required for glob search and auto-install failed.${checked}${error instanceof Error && error.message.length > 0 ? ` Auto-install error: ${error.message}` : ''}`,
+    const logger = deps.logger ?? logAsync;
+    try {
+      const detail = error instanceof Error ? error.message : String(error);
+      const logged = logger(
+        'ripgrep auto-install failed and no fallback is allowed.',
+        { error: detail },
+        signal,
       );
-    } finally {
-      current.settled = true;
-      if (state === current) state = null;
+      await race(Promise.resolve(logged), signal);
+    } catch {
+      // Logging must not mask the installation failure; late failures are
+      // observed by race even when the last waiter has cancelled.
     }
-  });
-  current = { controller, waiters: 0, settled: false, promise };
-  return current;
+    let checked = '';
+    try {
+      const find = deps.findExecutableAsync ?? defaultFindExecutableAsync;
+      const system = await race(find(RG_BINARY, signal), signal);
+      checked = ` Checked: ${system ? `system rg at ${system} failed its --version check` : 'system rg not found on PATH'}; no valid managed rg.`;
+    } catch {
+      // The lookup only adds detail; the installation failure is reported regardless.
+    }
+    throw new Error(
+      `ripgrep (rg) is required for glob search and auto-install failed.${checked}${error instanceof Error && error.message.length > 0 ? ` Auto-install error: ${error.message}` : ''}`,
+    );
+  }
 }
 
 export async function resolveGlobCliWithAutoInstall(
   deps: GlobResolverDependencies = DEFAULT_DEPS,
   signal?: AbortSignal,
-  options: { allowAutoInstall?: boolean } = {},
+  options: { allowAutoInstall?: boolean; candidate?: ResolvedGlobCli } = {},
 ): Promise<ResolvedGlobCli> {
   if (signal?.aborted) {
     throw new AbortWaitError();
   }
 
+  const cli = options.candidate;
+  if (cli?.stamp && cli.source !== 'missing-rg') {
+    const stamp =
+      cli.source === 'system-rg'
+        ? await fileStamp(cli.path)
+        : await cacheStamp(cli.path);
+    if (signal?.aborted) throw new AbortWaitError();
+    if (stamp === cli.stamp) return cli;
+  }
   const current = await resolveGlobCliAsync(deps, signal);
-  if (isResolved(current)) return current;
+  if (current.source !== 'missing-rg') return current;
 
   // The install_ripgrep permission is asked once per execution by the tool.
   // If it was not granted (e.g. a preflight found a system rg that then
@@ -243,12 +222,9 @@ export async function resolveGlobCliWithAutoInstall(
     );
   }
 
-  if (state) return wait(state, signal);
-
-  state = create(deps);
-  return wait(state, signal);
+  return installs.wait(deps, signal);
 }
 
 export function resetGlobCliResolverForTests(): void {
-  state = null;
+  installs.reset();
 }

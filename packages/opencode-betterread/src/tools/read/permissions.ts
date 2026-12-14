@@ -1,46 +1,17 @@
 import path from 'node:path';
+import { resolveOpenCodeEffect } from '@better-opencode/internal/host/effects';
+import {
+  containsPath,
+  isEffectiveBoundary,
+  slash,
+} from '@better-opencode/internal/host/paths';
 import type { ToolContext } from '@opencode-ai/plugin';
-import type { Effect } from 'effect';
 import { READ_TOOL_ID } from './constants';
-
-// OpenCode ≤1.15 returns permission asks as Effects, newer hosts as Promises;
-// both must settle (and fail closed) before the tool continues.
-export async function runOpenCodeSideEffect(
-  value: unknown,
-  loadEffect: () => Promise<typeof import('effect')> = () => import('effect'),
-): Promise<void> {
-  if (
-    value !== null &&
-    (typeof value === 'object' || typeof value === 'function') &&
-    '~effect/Effect' in value
-  ) {
-    const { Effect: runtime } = await loadEffect();
-    await runtime.runPromise(value as Effect.Effect<unknown>);
-  } else {
-    await value;
-  }
-}
 
 type AskContext = Pick<ToolContext, 'ask' | 'directory' | 'worktree'>;
 
-function contains(root: string, target: string): boolean {
-  const resolvedRoot = path.resolve(root);
-  const resolvedTarget = path.resolve(target);
-  const relative = path.relative(resolvedRoot, resolvedTarget);
-
-  if (relative === '') return true;
-  if (path.isAbsolute(relative)) return false;
-  if (relative === '..' || relative.startsWith(`..${path.sep}`)) return false;
-  return true;
-}
-
-function isEffectiveBoundary(root: string): boolean {
-  const resolvedRoot = path.resolve(root);
-  return resolvedRoot !== path.parse(resolvedRoot).root;
-}
-
 function containsWithinBoundary(root: string, target: string): boolean {
-  return isEffectiveBoundary(root) && contains(root, target);
+  return isEffectiveBoundary(root) && containsPath(root, target);
 }
 
 export function isWithinProjectBoundary(
@@ -76,9 +47,8 @@ function isWindowsStylePath(candidate: string): boolean {
 }
 
 function normalizePermissionPathSeparators(permissionPath: string): string {
-  if (path.sep === '\\') return permissionPath.replaceAll('\\', '/');
-  return isWindowsStylePath(permissionPath)
-    ? permissionPath.replaceAll('\\', '/')
+  return path.sep === '\\' || isWindowsStylePath(permissionPath)
+    ? slash(permissionPath)
     : permissionPath;
 }
 
@@ -122,7 +92,7 @@ export async function askExternalDirectoryPermission(input: {
       : path.dirname(input.targetPath);
   const glob = permissionGlob(parentDir);
 
-  await runOpenCodeSideEffect(
+  await resolveOpenCodeEffect(
     input.ctx.ask({
       permission: 'external_directory',
       patterns: [glob],
@@ -164,15 +134,13 @@ export async function askReadPermission(input: {
     const relative = useWin32
       ? path.win32.relative(normalizedWorktree, accessPath)
       : path.relative(normalizedWorktree, accessPath);
-    permissionPath = useWin32
-      ? relative.replaceAll('\\', '/') || '.'
-      : relative || '.';
+    permissionPath = (useWin32 ? slash(relative) : relative) || '.';
   } else {
     permissionPath = accessPath;
   }
   permissionPath = assertSafePermissionPath(permissionPath);
 
-  await runOpenCodeSideEffect(
+  await resolveOpenCodeEffect(
     input.ctx.ask({
       permission: READ_TOOL_ID,
       patterns: [permissionPath],

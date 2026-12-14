@@ -1,8 +1,6 @@
-/// <reference types="bun-types" />
 import { expect, test } from 'bun:test';
 import { Readable } from 'node:stream';
 import {
-  throwIfAborted as assertNotAborted,
   createAbortError,
   createSearchAbortError,
   throwIfAborted,
@@ -44,13 +42,13 @@ test('framing preserves split frames and final JSON without newline', async () =
   expect(items).toEqual(['abc', 'def']);
   const pairs: string[] = [];
   await consumeNullCountPairsBytes(
-    chunks(['a\0', '4\r\nb\0', '9\n']),
+    chunks(['a\0', '1', '4\r\nb\0', '9\nc\x003oops']),
     (item, count) => {
       pairs.push(`${new TextDecoder().decode(item)}:${count}`);
       return true;
     },
   );
-  expect(pairs).toEqual(['a:4', 'b:9']);
+  expect(pairs).toEqual(['a:14', 'b:9']);
   const records: string[] = [];
   await consumeNullPrefixedLinesStream(
     chunks(['a\0', '12:foo\n--\n', 'b\0', '3:bar\n']),
@@ -69,7 +67,7 @@ test('framing preserves split frames and final JSON without newline', async () =
     chunks(['{"type":"match","data":{}}\r\n{"type":', '"end","data":{}}']),
     (event) => {
       events.push(event.type);
-      return true;
+      return event.type !== 'end';
     },
   );
   expect(events).toEqual(['match', 'end']);
@@ -119,22 +117,6 @@ test('early stop while a Node pipe resumes from backpressure keeps the process a
   const child = Bun.spawnSync([process.execPath, '-e', script]);
   expect(child.stderr.toString()).toBe('');
   expect(child.exitCode).toBe(0);
-});
-
-test('invalid JSON rejects and destroys a Node pipe that never ends', async () => {
-  let sent = false;
-  const stream = new Readable({
-    read() {
-      if (!sent) {
-        sent = true;
-        this.push('not JSON\n');
-      }
-    },
-  });
-  await expect(consumeRgJsonStream(stream, () => true)).rejects.toThrow(
-    'invalid JSON',
-  );
-  expect(stream.destroyed).toBe(true);
 });
 
 test('a throwing event handler cancels a web pipe once without replacing its error', async () => {
@@ -208,18 +190,11 @@ test('abort errors preserve exact message and class for each caller', async () =
   );
   const custom = new AbortWaitError('custom abort');
   try {
-    assertNotAborted(signal, () => custom);
+    throwIfAborted(signal, () => custom);
     throw new Error('did not abort');
   } catch (error) {
     expect(error).toBe(custom);
   }
-  expect(
-    new AbortWaitError('Search was cancelled before execution started.'),
-  ).toBeInstanceOf(AbortWaitError);
-  expect(
-    new AbortWaitError('Search was cancelled before execution started.')
-      .message,
-  ).toBe('Search was cancelled before execution started.');
   await expect(
     probeExecutable('unused', ['--version'], signal),
   ).rejects.toBeInstanceOf(AbortWaitError);

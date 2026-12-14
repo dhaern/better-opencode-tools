@@ -1,272 +1,243 @@
-import { GrepAggregator } from './aggregate';
-import { collectFileEntries, finishFileListMode } from './fallback-results';
-import { consumeRgJsonStream, readTextStream } from './json-stream';
+import { GrepAggregator, type RootHistory, sumSummaries } from './aggregate';
+import { consumeRgJsonStream } from './json-stream';
 import type { ResolvedGrepCli } from './resolver';
 import {
   applySuccessfulStderr,
   createEmptyResult,
-  finalizeNonFatalExit,
   hasVisibleResults,
 } from './result-utils';
-import { buildRgCommand } from './rg-args';
+import { collectFileEntries, finishResults } from './results';
+import { planRgSearch } from './rg-args';
 import {
-  attachTerminationHandlers,
-  createFriendlySpawnError,
-  type GrepProcess,
-  getAbortKind,
+  classifySpawnError,
+  isTimedOutAbort,
   isTransientFailure,
   isTransientStderr,
   killProcess,
   RetryableRipgrepError,
+  remainingTimeout,
+  runSearchProcess,
   spawnRipgrep,
-  type TerminationState,
   toErrorMessage,
-  waitForExitAndStderr,
 } from './runtime';
 import type {
-  GrepFileMatch,
   GrepSearchResult,
   NormalizedGrepInput,
+  RgInvocation,
 } from './types';
 
-function classifySpawnError(
+export type RunRgOperation = (
+  run: (timeoutMs: number) => Promise<GrepSearchResult>,
+) => Promise<GrepSearchResult>;
+
+export function stopPartialSearch(
   result: GrepSearchResult,
+  signal: AbortSignal,
   error: unknown,
-  cli: ResolvedGrepCli,
-): GrepSearchResult {
-  const friendly = createFriendlySpawnError(error, cli);
-  if (!friendly && isTransientFailure(error))
-    throw new RetryableRipgrepError(toErrorMessage(error));
-  return { ...result, error: friendly ?? toErrorMessage(error) };
+) {
+  if (error instanceof RetryableRipgrepError) result.error = error.message;
+  else if (!signal.aborted) throw error;
+  result.cancelled = signal.aborted && !isTimedOutAbort(signal);
+  result.timedOut = signal.aborted && !result.cancelled;
+  result.truncated = true;
 }
 
-export async function executeMode<TState>(
+export async function executeDirectMode(
   input: NormalizedGrepInput,
   signal: AbortSignal,
   cli: ResolvedGrepCli,
-  options: {
-    command?: string[];
-    env?: NodeJS.ProcessEnv;
-    warnings?: string[];
+  {
+    plan = planRgSearch(input, cli.path),
+    spawn = spawnRipgrep,
+    deadline = Date.now() + input.timeoutMs,
+    withRetry = (run) => run(remainingTimeout(deadline)),
+  }: {
+    plan?: ReturnType<typeof planRgSearch>;
     spawn?: typeof spawnRipgrep;
-    init: () => TState;
-    consumeStdout: (
-      stdout: NodeJS.ReadableStream | ReadableStream<Uint8Array> | undefined,
-      proc: GrepProcess,
-      state: TState,
-    ) => Promise<void>;
-    buildResult: (
-      baseResult: GrepSearchResult,
-      state: TState,
-    ) => GrepSearchResult;
-  } & (
-    | {
-        isStopped: (state: TState, termination: TerminationState) => boolean;
-        finalizeResult?: never;
-      }
-    | {
-        isStopped?: never;
-        finalizeResult: (
-          result: GrepSearchResult,
-          stdoutError: unknown,
-          exitError: unknown,
-        ) => GrepSearchResult;
-      }
-  ),
+    deadline?: number;
+    withRetry?: RunRgOperation;
+  } = {},
 ): Promise<GrepSearchResult> {
-  const command = options.command ?? buildRgCommand(input, cli.path);
-  const baseResult: GrepSearchResult = {
-    ...createEmptyResult(input, command),
+  const execute = (
+    invocation: RgInvocation,
+    maxResults: number,
+    roots?: RootHistory,
+  ) =>
+    withRetry((timeoutMs) => {
+      plan.invocations?.push(invocation);
+      return runRoot(
+        { ...input, timeoutMs, maxResults },
+        signal,
+        cli,
+        invocation,
+        spawn,
+        roots,
+      );
+    });
+  if (plan.invocation) return execute(plan.invocation, input.maxResults);
+
+  const result: GrepSearchResult = {
+    ...createEmptyResult(input),
     backend: cli.backend,
-    warnings: options.warnings ?? [],
+    invocations: plan.invocations,
   };
-  // rg anchors path globs to its cwd, even with absolute search targets.
+  const roots: RootHistory = { seen: new Set(), summaries: [] };
+  const failures = new Set<string>();
+  for (const invocation of plan.roots()) {
+    if (!result.command) Object.assign(result, invocation);
+    if (signal.aborted || Date.now() >= deadline) {
+      result.cancelled = signal.aborted && !isTimedOutAbort(signal);
+      result.timedOut = !result.cancelled;
+      result.truncated = true;
+      break;
+    }
+    const used =
+      input.outputMode === 'content' ? result.totalMatches : result.totalFiles;
+    let part: GrepSearchResult;
+    try {
+      part = await execute(invocation, input.maxResults - used, roots);
+    } catch (error) {
+      stopPartialSearch(result, signal, error);
+      break;
+    }
+    for (const file of part.files) {
+      roots.seen.add(file.pathKey ?? file.absolutePath);
+      result.files.push(file);
+    }
+    result.totalFiles = result.files.length;
+    result.totalMatches += part.totalMatches;
+    result.warnings.push(...part.warnings);
+    if (part.error) failures.add(part.error);
+    if (part.stderr && part.stderr !== part.error) result.stderr = part.stderr;
+    result.truncated ||= part.truncated;
+    if (part.limitReached || part.cancelled || part.timedOut) {
+      result.limitReached = part.limitReached;
+      result.cancelled = part.cancelled;
+      result.timedOut = part.timedOut;
+      result.exitCode = part.exitCode;
+      break;
+    }
+    // A root without matches must not turn an earlier hit into exit 1.
+    if (result.exitCode <= 1 && (part.exitCode !== 1 || !result.totalFiles))
+      result.exitCode = part.exitCode;
+  }
   if (
-    cli.backend === 'rg' &&
-    !input.sequentialReplay &&
-    input.searchTargetKinds.length === 1 &&
-    input.searchTargetKinds[0] === 'directory'
+    !result.cancelled &&
+    !result.timedOut &&
+    roots.summaries.length &&
+    roots.summaries.length === plan.invocations.length
   ) {
-    baseResult.cwd = input.searchPath;
+    result.summary = sumSummaries(roots.summaries);
   }
+  if (failures.size) {
+    if (result.error && !hasVisibleResults(result)) failures.add(result.error);
+    const detail = [...failures].join('\n');
+    if (!hasVisibleResults(result)) result.error = detail;
+    else {
+      result.truncated = true;
+      result.warnings.push(`Partial ripgrep failure: ${detail}`);
+    }
+  }
+  return result;
+}
 
+async function runRoot(
+  input: NormalizedGrepInput,
+  signal: AbortSignal,
+  cli: ResolvedGrepCli,
+  invocation: RgInvocation,
+  spawn: typeof spawnRipgrep,
+  roots?: RootHistory,
+): Promise<GrepSearchResult> {
+  const base: GrepSearchResult = {
+    ...createEmptyResult(input, invocation.command),
+    cwd: invocation.cwd,
+    backend: cli.backend,
+  };
   if (signal.aborted) {
-    return {
-      ...baseResult,
-      truncated: true,
-      timedOut: getAbortKind(signal) === 'timeout',
-      cancelled: getAbortKind(signal) !== 'timeout',
-    };
+    const timedOut = isTimedOutAbort(signal);
+    return { ...base, truncated: true, timedOut, cancelled: !timedOut };
   }
 
-  let proc: GrepProcess;
-  try {
-    proc = (options.spawn ?? spawnRipgrep)(
-      command,
-      baseResult.cwd,
-      options.env,
-    );
-  } catch (error) {
-    return classifySpawnError(baseResult, error, cli);
-  }
-
-  const state = options.init();
-  const termination = attachTerminationHandlers(proc, input.timeoutMs, signal);
-
-  try {
-    const stdout = proc.proc.stdout ?? undefined;
-    const stderrStream = proc.proc.stderr ?? undefined;
-    const stdoutPromise = options.consumeStdout(stdout, proc, state);
-    const stderrPromise = readTextStream(stderrStream);
-    // Observe process exit from the start: a spawn failure can reject long
-    // before stdout finishes, and the rejection must have a handler attached.
-    const exitPromise = waitForExitAndStderr(proc, stderrPromise);
-
-    const captureError = (error: unknown) => error;
-    const [stdoutError, { exitCode, stderr, error: exitError }] =
-      await Promise.all([
-        stdoutPromise.then(() => undefined, captureError),
-        exitPromise,
-      ]);
-    baseResult.timedOut = termination.state.timedOut;
-    baseResult.cancelled = termination.state.cancelled;
-    baseResult.exitCode = exitCode;
-    baseResult.stderr = stderr.trim();
-    const result = options.buildResult(baseResult, state);
-
-    if (options.finalizeResult)
-      return options.finalizeResult(result, stdoutError, exitError);
-
-    if (stdoutError && !options.isStopped(state, termination.state)) {
-      if (isTransientFailure(stdoutError)) {
-        throw new RetryableRipgrepError(toErrorMessage(stdoutError));
+  const aggregator =
+    input.outputMode === 'content'
+      ? new GrepAggregator(input, roots)
+      : undefined;
+  const execution = await runSearchProcess(
+    { ...invocation, timeoutMs: input.timeoutMs },
+    signal,
+    async (proc) => {
+      const stdout = proc.proc.stdout ?? undefined;
+      if (aggregator) {
+        await consumeRgJsonStream(stdout, (event) => {
+          aggregator.consume(event);
+          if (!aggregator.isFull()) return true;
+          killProcess(proc);
+          return false;
+        });
+        return;
       }
+      // rg already sorts before emitting NUL-delimited records.
+      return collectFileEntries(
+        proc,
+        { ...input, sortBy: 'none', seen: roots?.seen },
+        stdout,
+        input.outputMode === 'count' ? 'count' : 'files',
+      );
+    },
+    spawn,
+  );
+  if ('spawnError' in execution)
+    return { ...base, error: classifySpawnError(execution.spawnError, cli) };
 
-      if (hasVisibleResults(result)) {
-        result.truncated = true;
-        result.warnings.push(
-          `Partial output processing failure: ${toErrorMessage(stdoutError)}`,
-        );
-        return result;
-      }
-
+  const { status, parsed, stdoutError, exitError } = execution;
+  const result = parsed
+    ? finishResults(
+        { ...base, ...status },
+        parsed.files,
+        input.maxResults,
+        parsed.limitReached,
+      )
+    : { ...base, ...status, ...aggregator?.snapshot() };
+  const stopped = result.timedOut || result.cancelled || result.limitReached;
+  result.truncated ||= stopped;
+  // A failed spawn can also close the stdout pipe prematurely.
+  if (exitError && !stopped)
+    return { ...result, error: classifySpawnError(exitError, cli) };
+  if (stdoutError && !stopped) {
+    if (isTransientFailure(stdoutError))
+      throw new RetryableRipgrepError(toErrorMessage(stdoutError));
+    if (hasVisibleResults(result)) {
+      result.truncated = true;
+      result.warnings.push(
+        `Partial output processing failure: ${toErrorMessage(stdoutError)}`,
+      );
+    } else {
       result.error =
         stdoutError instanceof Error
           ? stdoutError.message
           : 'Failed to process rg output';
-      return result;
     }
-
-    applySuccessfulStderr(result, result.stderr, exitCode);
-
-    if (exitError && !options.isStopped(state, termination.state)) {
-      return classifySpawnError(result, exitError, cli);
-    }
-
-    if (options.isStopped(state, termination.state)) {
-      return result;
-    }
-
-    const nonFatal = finalizeNonFatalExit(result, exitCode, result.stderr);
-    if (nonFatal) {
-      return nonFatal;
-    }
-
-    if (isTransientStderr(result.stderr)) {
-      throw new RetryableRipgrepError(result.stderr);
-    }
-
-    result.error = result.stderr || `rg exited with code ${String(exitCode)}`;
     return result;
-  } finally {
-    termination.cleanup();
   }
-}
 
-export async function executeContentLikeMode(
-  input: NormalizedGrepInput,
-  signal: AbortSignal,
-  cli: ResolvedGrepCli,
-  command?: string[],
-): Promise<GrepSearchResult> {
-  return executeMode(input, signal, cli, {
-    command,
-    init: () => ({
-      aggregator: new GrepAggregator(input),
-      killedForLimit: false,
-    }),
-    consumeStdout: async (stdout, proc, state) =>
-      consumeRgJsonStream(stdout, (event) => {
-        state.aggregator.consume(event);
+  applySuccessfulStderr(result);
+  if (stopped) return result;
+  if (
+    result.exitCode === 0 ||
+    (result.exitCode === 1 && !hasVisibleResults(result) && !result.stderr)
+  )
+    return result;
 
-        if (state.aggregator.isFull()) {
-          state.killedForLimit = true;
-          killProcess(proc);
-          return false;
-        }
-
-        return true;
-      }),
-    buildResult: (baseResult, state) => {
-      const snapshot = state.aggregator.snapshot();
-      return {
-        ...baseResult,
-        ...snapshot,
-        truncated:
-          snapshot.limitReached ||
-          state.killedForLimit ||
-          baseResult.timedOut ||
-          baseResult.cancelled,
-        limitReached: snapshot.limitReached || state.killedForLimit,
-        summary: snapshot.summary,
-        warnings: [],
-      };
-    },
-    isStopped: (state, termination) =>
-      termination.timedOut ||
-      termination.cancelled ||
-      state.killedForLimit ||
-      state.aggregator.snapshot().limitReached,
-  });
-}
-
-export async function executeFileListMode(
-  input: NormalizedGrepInput,
-  signal: AbortSignal,
-  cli: ResolvedGrepCli,
-  command?: string[],
-): Promise<GrepSearchResult> {
-  return executeMode(input, signal, cli, {
-    command,
-    init: () => ({
-      files: [] as GrepFileMatch[],
-      limitReached: false,
-    }),
-    consumeStdout: async (stdout, proc, state) => {
-      // ripgrep pre-sorts, so the shared file-list consumer needs no admission.
-      const collected = await collectFileEntries(
-        proc,
-        { ...input, sortBy: 'none' },
-        stdout,
-        input.outputMode === 'count' ? 'count' : 'files',
-      );
-      state.files = collected.files;
-      state.limitReached = collected.limitReached;
-    },
-    buildResult: (baseResult, state) =>
-      finishFileListMode(baseResult, state.files, input, state.limitReached),
-    isStopped: (state, termination) =>
-      termination.timedOut || termination.cancelled || state.limitReached,
-  });
-}
-
-export function executeDirectMode(
-  input: NormalizedGrepInput,
-  signal: AbortSignal,
-  cli: ResolvedGrepCli,
-  command?: string[],
-): Promise<GrepSearchResult> {
-  return input.outputMode === 'content'
-    ? executeContentLikeMode(input, signal, cli, command)
-    : executeFileListMode(input, signal, cli, command);
+  const detail = result.stderr || `rg exited with code ${result.exitCode}`;
+  if (hasVisibleResults(result)) {
+    result.truncated = true;
+    result.warnings.push(`Partial ripgrep failure: ${detail}`);
+    result.stderr = '';
+  } else if (isTransientStderr(result.stderr)) {
+    throw new RetryableRipgrepError(result.stderr);
+  } else {
+    result.error = detail;
+  }
+  return result;
 }

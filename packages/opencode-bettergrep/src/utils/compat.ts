@@ -161,11 +161,13 @@ export function crossSpawn(
     stdout?: 'pipe' | 'inherit' | 'ignore';
     stderr?: 'pipe' | 'inherit' | 'ignore';
     stdin?: 'pipe' | 'inherit' | 'ignore';
+    processGroup?: boolean;
     cwd?: string;
     env?: Record<string, string | undefined>;
   },
 ): CrossSpawnResult {
   const [cmd, ...args] = command;
+  const group = options?.processGroup === true && process.platform !== 'win32';
   const proc = nodeSpawn(cmd, args, {
     stdio: [
       options?.stdin ?? 'ignore',
@@ -174,6 +176,7 @@ export function crossSpawn(
     ],
     cwd: options?.cwd,
     env: options?.env as NodeJS.ProcessEnv,
+    detached: group,
     windowsHide: true,
   });
 
@@ -195,7 +198,22 @@ export function crossSpawn(
     stdout: stdoutCollector,
     stderr: stderrCollector,
     exited,
-    kill: (signal) => proc.kill(signal as NodeJS.Signals),
+    kill(signal = 'SIGTERM') {
+      // A wrapper may leave rg holding the pipes. Never target a reaped PID.
+      if (
+        group &&
+        proc.pid &&
+        proc.exitCode === null &&
+        proc.signalCode == null
+      ) {
+        try {
+          return process.kill(-proc.pid, signal);
+        } catch {
+          // Fall back to the child handle if group signalling failed.
+        }
+      }
+      return proc.kill(signal as NodeJS.Signals);
+    },
     get exitCode() {
       return proc.exitCode;
     },

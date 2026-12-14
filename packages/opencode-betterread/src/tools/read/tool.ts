@@ -1,3 +1,4 @@
+import { createPathExpander } from '@better-opencode/internal/host/paths';
 import {
   type PluginInput,
   type ToolDefinition,
@@ -30,9 +31,10 @@ export const readArgsSchema: Record<string, unknown> = {
   offset: z
     .number()
     .int()
-    .min(1)
     .default(DEFAULT_OFFSET)
-    .describe('The line number to start reading from (1-indexed).'),
+    .describe(
+      'First line or directory entry (1-based). Negative offsets count from the end of a file, e.g. -1 reads the last line.',
+    ),
   limit: z
     .number()
     .int()
@@ -51,12 +53,14 @@ export function createReadTool(pluginCtx: ReadToolContext): ToolDefinition {
     args: readArgsSchema as Parameters<typeof tool>[0]['args'],
     async execute(args, ctx) {
       ctx.abort?.throwIfAborted();
+      if (
+        typeof args.filePath === 'string' &&
+        args.filePath.startsWith('skill://')
+      )
+        throw new Error(
+          'skill:// is unavailable without a native virtual skill reader',
+        );
       const directory = ctx.directory ?? pluginCtx.directory;
-      const permissionCtx = {
-        ask: ctx.ask,
-        directory,
-        worktree: ctx.worktree ?? pluginCtx.worktree,
-      };
       const inspection = await inspectReadTarget({
         args: args as unknown as ReadArgs,
         directory,
@@ -67,9 +71,15 @@ export function createReadTool(pluginCtx: ReadToolContext): ToolDefinition {
         accessPath,
         realPath,
       } = inspection;
+      const expand = createPathExpander(ctx);
+      const permissionCtx = {
+        ask: ctx.ask,
+        directory: expand(directory),
+        worktree: expand(ctx.worktree ?? pluginCtx.worktree),
+      };
       const externalTarget = selectExternalPermissionTarget({
         ctx: permissionCtx,
-        resolvedPath,
+        resolvedPath: expand(resolvedPath),
         accessPath,
       });
       if (externalTarget) {
@@ -98,18 +108,13 @@ export function createReadTool(pluginCtx: ReadToolContext): ToolDefinition {
 
       // executeRead opens the target once after the asks and verifies the
       // descriptor against the inspected identity (TOCTOU closes there).
-      const result = await executeRead({
+      return executeRead({
         args: normalized,
         directory,
         inspection,
         signal: ctx.abort,
         outputLimits: pluginCtx.readLimits?.() ?? hostOutputLimits(),
       });
-      return {
-        output: result.output,
-        metadata: result.metadata,
-        ...(result.attachments ? { attachments: result.attachments } : {}),
-      };
     },
   });
 }

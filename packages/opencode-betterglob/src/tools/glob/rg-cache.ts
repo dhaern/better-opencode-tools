@@ -1,5 +1,11 @@
-import { homedir } from 'node:os';
 import { join } from 'node:path';
+import {
+  binaryName,
+  cacheDir,
+  type InstalledRipgrepMetadata,
+  InvalidCachedBinaryError,
+  metadataPath,
+} from '@better-opencode/internal/rg/cache-paths';
 import { throwIfAborted } from '../../utils/abort';
 import {
   isMissingExecutableError,
@@ -10,19 +16,14 @@ import { validatedStamps } from '../../utils/stamped-probe';
 import {
   computeSha256Async,
   fileStamp,
-  InvalidCachedBinaryError,
   MAX_CACHE_METADATA_BYTES,
   readRegularFile,
 } from './install-io';
 
-export interface InstalledRipgrepMetadata {
-  version: string;
-  assetName: string;
-  archiveSha256: string;
-  binarySha256: string;
-}
-
-const cacheStamp = async (binary: string, metadata: string) => {
+export const cacheStamp = async (
+  binary: string,
+  metadata = getRipgrepMetadataPath(),
+) => {
   const stamps = await Promise.all([fileStamp(binary), fileStamp(metadata)]);
   return stamps[0] && stamps[1]
     ? `${binary}:${stamps[0]}:${metadata}:${stamps[1]}`
@@ -48,36 +49,23 @@ function isInstalledRipgrepMetadata(
   );
 }
 
-function getCacheBaseDir(): string {
-  if (process.platform === 'win32') {
-    const local = process.env.LOCALAPPDATA || process.env.APPDATA;
-    return local || join(homedir(), 'AppData', 'Local');
-  }
-
-  return process.env.XDG_CACHE_HOME || join(homedir(), '.cache');
-}
-
-export function getRipgrepCacheDir(): string {
-  return join(getCacheBaseDir(), 'opencode-betterglob', 'glob', 'bin');
-}
-
-export function getRipgrepMetadataPath(): string {
-  return join(getRipgrepCacheDir(), '.ripgrep-metadata.json');
-}
-
-export function getRipgrepBinaryName(): string {
-  return process.platform === 'win32' ? 'rg.exe' : 'rg';
-}
+export const getRipgrepCacheDir = () => cacheDir('glob');
+export const getRipgrepMetadataPath = () => metadataPath(getRipgrepCacheDir());
+export const getRipgrepBinaryName: () => string = binaryName;
 
 export async function getInstalledRipgrepPathAsync(
   signal?: AbortSignal,
 ): Promise<string | null> {
+  return (await getInstalledRipgrepAsync(signal))?.path ?? null;
+}
+
+export async function getInstalledRipgrepAsync(signal?: AbortSignal) {
   throwIfAborted(signal);
   const binary = join(getRipgrepCacheDir(), getRipgrepBinaryName());
 
   try {
-    await validateCachedBinaryAsync(binary, signal);
-    return binary;
+    const stamp = await validateCachedBinaryAsync(binary, signal);
+    return { path: binary, stamp };
   } catch (error) {
     throwIfAborted(signal);
     if (error instanceof InvalidCachedBinaryError) return null;
@@ -117,11 +105,11 @@ export async function validateCachedBinaryAsync(
   binary: string,
   signal?: AbortSignal,
   metadataPath = getRipgrepMetadataPath(),
-): Promise<void> {
+) {
   throwIfAborted(signal);
   const stamp = await cacheStamp(binary, metadataPath);
   throwIfAborted(signal);
-  if (stamp && validatedStamps.has(`managed:${stamp}`)) return;
+  if (stamp && validatedStamps.has(`managed:${stamp}`)) return stamp;
   const metadata = await readInstalledMetadataAsync(signal, metadataPath);
   if ((await computeSha256Async(binary, signal)) !== metadata.binarySha256) {
     throw new InvalidCachedBinaryError(
@@ -131,6 +119,7 @@ export async function validateCachedBinaryAsync(
 
   await validateInstalledBinaryAsync(binary, signal);
   if (stamp) validatedStamps.add(`managed:${stamp}`);
+  return stamp;
 }
 
 export async function probeRipgrepVersion(

@@ -6,39 +6,38 @@
 [![License: MIT](https://img.shields.io/github/license/dhaern/better-opencode-tools)](./LICENSE)
 
 Three OpenCode plugins that replace the built-in `glob`, `grep` and `read` tools.
-They register under the same tool IDs and accept the arguments models already
-use, so prompts and agents keep working unchanged. Behind the call, output stays
-inside the host budget and says where to continue, search processes cannot hang,
-and results come back in the same order on every run. The same package loads in
-OpenCode 1.x and 2.x; see [Compatibility](#-compatibility).
+Each plugin registers under the original tool ID and loads in both OpenCode
+1.x and 2.x. See [Compatibility](#-compatibility).
 
 Each plugin is published on its own. Install only the ones you want.
 
 | Plugin | Replaces | What it does |
 | --- | --- | --- |
 | [`opencode-betterglob`](./packages/opencode-betterglob) | `glob` | File discovery on top of `rg --files`, with a default limit of 500 paths, mtime or path sorting and a hard deadline. |
-| [`opencode-bettergrep`](./packages/opencode-bettergrep) | `grep` | Content search on top of ripgrep, with a GNU grep fallback, the full ripgrep filter set and SIGTERM-then-SIGKILL timeouts. |
-| [`opencode-betterread`](./packages/opencode-betterread) | `read` | Text, directories, notebooks, images, PDFs and binaries, with its own permission checks and an output budget that follows your OpenCode config ([plugin options in OpenCode 2](#%EF%B8%8F-output-budget)). |
+| [`opencode-bettergrep`](./packages/opencode-bettergrep) | `grep` | Content search across files and directories, with root-relative ripgrep filters and a GNU grep fallback. |
+| [`opencode-betterread`](./packages/opencode-betterread) | `read` | Text, directories, notebooks, images, PDFs, audio, video and virtual skills on supported hosts. Local reads use the [configured output budget](#%EF%B8%8F-output-budget). |
 
 ## 🎯 What you notice in use
 
-- `read` cuts its output at the host's `tool_output` budget and ends with the
-  offset to continue from, so the model resumes where it stopped and does not
-  re-read what it already has. A single line larger than the budget is reported
-  by number instead of being dropped.
+- Use `offset: -1` to read the last line of a file. When a local read hits
+  the `tool_output` budget, it tells the model which offset to use next.
+  A single line larger than the budget is reported by number.
+- With `grep`, pass several directories in `paths` and use a filter like
+  `include: "src/*.ts"` to search each directory's `src` folder. All roots
+  share one result limit and deadline.
 - Every search process has a deadline and is killed on timeout or cancellation.
   `glob` launches `rg` directly in its own process group on POSIX and signals
-  the group: SIGTERM at the limit, SIGKILL after 250 ms if it has not closed.
-- Ordering does not depend on timing or locale. `grep` breaks mtime ties by raw
-  path bytes, and `read` sorts directory entries by UTF-16 code units. The same
-  tree gives the same listing on every runtime.
+  the group: SIGTERM on the first path beyond the limit, SIGKILL after 250 ms
+  if it has not closed.
+- `grep` breaks mtime ties by raw path bytes. `read` sorts directory entries
+  by UTF-16 code units, independent of the system locale.
 - The GNU grep fallback runs with `LC_ALL=C.UTF-8` and an empty `LANGUAGE`, so
   its output parses the same on a machine with a translated locale. If ripgrep
   fails once, the plugin tries it again after 10 minutes instead of staying on
   GNU grep for the rest of the session.
-- Startup is lighter. `effect` (in `read`) and `which` and `proper-lockfile` (in
-  `glob`) load on first use. Cold start of `read` dropped from about 260 ms to
-  about 70 ms.
+- All three plugins load `effect` only when needed. `glob` also defers loading
+  `which` and `proper-lockfile`. Cold start of `read` dropped from about
+  260 ms to about 70 ms.
 
 ## ⏱️ Benchmark against the built-in tools
 
@@ -162,8 +161,8 @@ bun run build
 
 ## ⚙️ Output budget
 
-`read` takes its limits from the `tool_output` block of your OpenCode config.
-Raise them if you want larger windows per call:
+On OpenCode v1, local reads take their limits from the `tool_output` block of
+your config. Raise them if you want larger windows per call:
 
 ```json
 {
@@ -189,15 +188,15 @@ block from the plugin options instead:
 
 v1 accepts this tuple form too and keeps reading the top-level block.
 
-Missing or invalid values fall back to 2,000 lines and 51,200 bytes. `grep` and
-`glob` do not read this block. They are limited per call with `max_results` and
-`limit`.
+Missing or invalid values fall back to 2,000 lines and 51,200 bytes.
+On OpenCode 2.2.6 and later, `skill://` reads use the host's own defaults and
+budgets. `grep` and `glob` use per-call limits (`max_results` and `limit`).
 
 ## ✅ Compatibility
 
 Each package loads in both hosts from the same entry. The default export is
-`{ id, server, setup }`: OpenCode 1.x (tested on 1.19.5) calls `server`, and
-OpenCode 2.x (tested on 2.2.2) calls `setup`, which replaces the built-in tool of
+`{ id, server, setup }`: OpenCode 1.x from 1.19.5 calls `server`, and
+OpenCode 2.x from 2.2.2 calls `setup`, which replaces the built-in tool of
 the same name. `@opencode/plugin` is used for types only. The v2 differences are
 listed in each package's README.
 
@@ -219,13 +218,13 @@ listed in each package's README.
 bun install
 bun run check
 bun run typecheck
-bun test
+BETTERGLOB_TEST_RG="$(command -v rg)" bun run test
 bun run build
 ```
 
-The root scripts run across every package under `packages/*`. Please run all of
-them before opening a PR, and keep changes inside the plugins unless a core
-change has been discussed first.
+The root test script runs the shared tests under `internal/test` and each
+package's suite. Run these checks before opening a PR and keep changes inside
+the plugins unless a core change has been discussed first.
 
 Bugs, feature requests and questions go through the issue forms. A small workflow
 adds the plugin label and asks for whatever is missing from an incomplete report.

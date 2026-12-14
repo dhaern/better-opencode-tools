@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
 import { sync as whichSync } from 'which';
 import { createSearchAbortError, throwIfAborted } from '../../utils/abort';
 import {
@@ -114,8 +115,9 @@ export function probeExecutable(
 
 export function defaultFindExecutable(name: string): string | null {
   try {
-    const resolved = whichSync(name, { nothrow: true });
-    return Array.isArray(resolved) ? (resolved[0] ?? null) : (resolved ?? null);
+    const found = whichSync(name, { nothrow: true });
+    const file = Array.isArray(found) ? found[0] : found;
+    return file ? resolve(file) : null;
   } catch {
     return null;
   }

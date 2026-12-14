@@ -1,9 +1,4 @@
 import { randomInt } from 'node:crypto';
-import {
-  admitFileBytes,
-  comparePathBytes,
-  createSortedAdmission,
-} from './fallback-results';
 import { type BinaryReadableStream, consumeBufferedBytes } from './json-stream';
 import {
   capRawLine,
@@ -13,6 +8,11 @@ import {
   tryDecodeUtf8,
 } from './path-utils';
 import { appendContextLine } from './result-utils';
+import {
+  admitFileBytes,
+  comparePathBytes,
+  createSortedAdmission,
+} from './results';
 import { type GrepProcess, killProcess } from './runtime';
 import type {
   GrepContextLine,
@@ -191,7 +191,6 @@ export async function consumeContentOutput(
   const sorted = input.sortBy === 'path';
   const direction = input.sortOrder === 'desc' ? (-1 as const) : (1 as const);
   let skippedLines = 0;
-  let visibleMatches = 0;
   let limitReached = false;
   let beforeBuffer: GrepContextLine[] = [];
   let retainedBudget = input.maxResults;
@@ -202,7 +201,6 @@ export async function consumeContentOutput(
         // so the better-ordered replacement can retain its own matches:
         // retention must follow result priority, not arrival order.
         retainedBudget += evicted.matches.length;
-        visibleMatches -= evicted.matches.length;
       })
     : null;
 
@@ -241,8 +239,9 @@ export async function consumeContentOutput(
     }
   };
 
-  const tryAdmitFile = (rawPath: Uint8Array): GrepFileMatch | null =>
-    admitFileBytes(files, admission, rawPath, input, true);
+  let previousFile: GrepFileMatch | null = null;
+  let previousLine = 0;
+  let duplicate = false;
 
   // GLOBAL retained-match budget with priority displacement: total retention
   // stays O(maxResults), and matches of worse-ranked files are dropped in
@@ -265,7 +264,6 @@ export async function consumeContentOutput(
       }
       matchesCapped = true;
       worst.matchCount = Math.max(0, worst.matchCount - 1);
-      visibleMatches -= 1;
       // Rebuild the surviving match's trailing context from every known line
       // carried by the displaced match. A single popped line is insufficient
       // when the requested context spans several lines or contains gaps.
@@ -300,8 +298,23 @@ export async function consumeContentOutput(
       retainedBudget -= 1;
     }
     file.matches.push(match);
-    visibleMatches += 1;
     return true;
+  };
+
+  // A discarded match may still fill the last retained match's trailing context.
+  const appendDiscardedMatch = (key: string, parsed: ParsedContentRecord) => {
+    if (
+      !lastRetainedMatch ||
+      key !== lastMatchFilePath ||
+      input.afterContext <= 0
+    )
+      return false;
+    appendTrailingContext(
+      lastRetainedMatch,
+      toContextLine(parsed),
+      input.afterContext,
+    );
+    return lastRetainedMatch.after.length < input.afterContext;
   };
 
   const onRecord = (record: ContentRecord): boolean => {
@@ -325,11 +338,14 @@ export async function consumeContentOutput(
       skippedLines += 1;
       return true;
     }
-    const file = tryAdmitFile(parsed.filePath);
-    if (!file) {
-      // Sorted mode: this path lost admission against better candidates.
-      return true;
-    }
+    const file = admitFileBytes(files, admission, parsed.filePath, input, true);
+    // GNU has no begin record. A repeated pathKey can even follow itself,
+    // in which case the line numbers (including context) restart.
+    if (file !== previousFile) duplicate = !!file?.matchCount;
+    else if (parsed.lineNumber <= previousLine) duplicate = true;
+    previousFile = file;
+    previousLine = parsed.lineNumber;
+    if (!file || duplicate) return true;
     const filePathKey = file.pathKey ?? file.absolutePath;
 
     if (withContext) {
@@ -344,24 +360,7 @@ export async function consumeContentOutput(
 
       if (parsed.isMatch) {
         if (limitReached && !sorted) {
-          // A discarded match can still serve as trailing context of the
-          // last retained match, matching ripgrep's adjacent-match output.
-          if (
-            input.afterContext > 0 &&
-            lastRetainedMatch &&
-            filePathKey === lastMatchFilePath
-          ) {
-            appendTrailingContext(
-              lastRetainedMatch,
-              toContextLine(parsed),
-              input.afterContext,
-            );
-            if (lastRetainedMatch.after.length >= input.afterContext) {
-              stopForLimit();
-              return false;
-            }
-            return true;
-          }
+          if (appendDiscardedMatch(filePathKey, parsed)) return true;
           stopForLimit();
           return false;
         }
@@ -377,25 +376,14 @@ export async function consumeContentOutput(
           after: [],
         };
 
-        const retained = appendBoundedMatch(file, match);
-        if (retained) {
+        if (appendBoundedMatch(file, match)) {
           lastRetainedMatch = match;
           lastRetainedMatchFilePath = filePathKey;
-        } else if (
-          input.afterContext > 0 &&
-          lastRetainedMatch &&
-          filePathKey === lastMatchFilePath
-        ) {
-          appendTrailingContext(
-            lastRetainedMatch,
-            toContextLine(parsed),
-            input.afterContext,
-          );
-        }
+        } else appendDiscardedMatch(filePathKey, parsed);
         lastMatchFilePath = filePathKey;
         beforeBuffer = [];
 
-        if (visibleMatches >= input.maxResults) {
+        if (retainedBudget === 0) {
           limitReached = true;
           if (input.afterContext <= 0 && !sorted) {
             stopForLimit();
@@ -450,7 +438,7 @@ export async function consumeContentOutput(
       before: [],
       after: [],
     });
-    if (visibleMatches >= input.maxResults && !sorted) {
+    if (retainedBudget === 0 && !sorted) {
       stopForLimit();
       return false;
     }

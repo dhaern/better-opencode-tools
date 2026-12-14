@@ -28,7 +28,10 @@ function startsWith(sample: Buffer, signature: string, at = 0): boolean {
   return sample.toString('latin1', at, at + signature.length) === signature;
 }
 
-export function sniffMime(sample: Buffer): string | undefined {
+export function sniffMime(
+  sample: Buffer,
+  fileSize = sample.length,
+): string | undefined {
   if (sample.subarray(0, 8).equals(PNG_SIGNATURE)) return 'image/png';
   if (sample[0] === 0xff && sample[1] === 0xd8 && sample[2] === 0xff) {
     return 'image/jpeg';
@@ -36,8 +39,10 @@ export function sniffMime(sample: Buffer): string | undefined {
   if (startsWith(sample, 'GIF87a') || startsWith(sample, 'GIF89a')) {
     return 'image/gif';
   }
-  if (startsWith(sample, 'RIFF') && startsWith(sample, 'WEBP', 8)) {
-    return 'image/webp';
+  if (startsWith(sample, 'RIFF')) {
+    if (startsWith(sample, 'WEBP', 8)) return 'image/webp';
+    if (startsWith(sample, 'WAVE', 8)) return 'audio/wav';
+    if (startsWith(sample, 'AVI ', 8)) return 'video/x-msvideo';
   }
   if (
     startsWith(sample, 'BM') &&
@@ -47,6 +52,54 @@ export function sniffMime(sample: Buffer): string | undefined {
     return 'image/bmp';
   }
   if (startsWith(sample, '%PDF-')) return 'application/pdf';
+  // OpenCode d98c6c18: only signatures also admitted by Mime.audioVideo.
+  if (
+    startsWith(sample, 'FORM') &&
+    (startsWith(sample, 'AIFF', 8) || startsWith(sample, 'AIFC', 8))
+  )
+    return 'audio/aiff';
+  if (sample.length >= 12 && startsWith(sample, 'ftyp', 4)) {
+    // ftyp contains a major brand, a minor version and whole four-byte brands.
+    const size = sample.readUInt32BE(0);
+    const header = size === 1 ? 16 : 8;
+    if (sample.length < header + 4) return undefined;
+    const end =
+      size === 1 ? Number(sample.readBigUInt64BE(8)) : size || fileSize;
+    if (end < header + 8 || end > fileSize || end % 4 !== 0) return undefined;
+    const brand = sample.toString('latin1', header, header + 4);
+    if (
+      ['avif', 'avis', 'mif1', 'msf1', 'heic', 'heix', 'hevc', 'hevx'].includes(
+        brand,
+      )
+    )
+      return undefined;
+    if (brand === 'M4A ') return 'audio/mp4';
+    return brand === 'qt  ' ? 'video/quicktime' : 'video/mp4';
+  }
+  if (startsWith(sample, '\x1aE\xdf\xa3')) {
+    return sample.toString('latin1', 4, 64).includes('B\x82\x88matroska')
+      ? undefined
+      : 'video/webm';
+  }
+  if (startsWith(sample, 'ID3') && sample[3] >= 2 && sample[3] <= 4)
+    return 'audio/mpeg';
+  if (sample.length >= 3 && sample[0] === 0xff) {
+    const [, header, rate] = sample;
+    if ((header & 0xf6) === 0xf0) return 'audio/aac';
+    // Exclude layer I: its header can be a UTF-16LE byte order mark.
+    const layer = (header >> 1) & 3;
+    if (
+      (header & 0xe0) === 0xe0 &&
+      ((header >> 3) & 3) !== 1 &&
+      (layer === 1 || layer === 2) &&
+      rate >> 4 !== 15 &&
+      ((rate >> 2) & 3) !== 3
+    )
+      return 'audio/mpeg';
+  }
+  if (startsWith(sample, 'OggS\0') && !startsWith(sample, '\x80theora', 28))
+    return 'audio/ogg';
+  if (startsWith(sample, 'fLaC')) return 'audio/flac';
   return undefined;
 }
 
@@ -54,7 +107,7 @@ export function isNotebookPath(filePath: string): boolean {
   return filePath.toLowerCase().endsWith('.ipynb');
 }
 
-// Called only after image/PDF signatures and notebooks were ruled out.
+// Called only after attachment signatures and notebooks were ruled out.
 export function isProbablyBinary(filePath: string, sample: Buffer): boolean {
   const length = Math.min(sample.length, SAMPLE_BYTES);
   if (length === 0) return false;

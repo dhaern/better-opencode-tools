@@ -1,16 +1,14 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { readFile as readFileAsync } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
+import {
+  binaryName,
+  cacheDir,
+  type InstalledRipgrepMetadata,
+  metadataPath,
+} from '@better-opencode/internal/rg/cache-paths';
 import { createAbortError, throwIfAborted } from '../../utils/abort';
 import { probeExecutable } from './cli-probe';
 
@@ -20,37 +18,11 @@ const INSTALL_LOCK_TIMEOUT_MS = 30_000;
 
 const INSTALL_LOCK_STALE_MS = 10 * 60_000;
 
-export interface InstalledRipgrepMetadata {
-  version: string;
-  assetName: string;
-  archiveSha256: string;
-  binarySha256: string;
-}
-
-function getCacheBaseDir(): string {
-  if (process.platform === 'win32') {
-    const localAppData = process.env.LOCALAPPDATA || process.env.APPDATA;
-    return localAppData || join(homedir(), 'AppData', 'Local');
-  }
-
-  return process.env.XDG_CACHE_HOME || join(homedir(), '.cache');
-}
-
-export function getRipgrepCacheDir(): string {
-  return join(getCacheBaseDir(), 'opencode-bettergrep', 'grep', 'bin');
-}
-
-export function getRipgrepMetadataPath(): string {
-  return join(getRipgrepCacheDir(), '.ripgrep-metadata.json');
-}
-
-function getRipgrepInstallLockPath(): string {
-  return join(getRipgrepCacheDir(), '.ripgrep-install.lock');
-}
-
-export function getRipgrepBinaryName(): string {
-  return process.platform === 'win32' ? 'rg.exe' : 'rg';
-}
+export const getRipgrepCacheDir = () => cacheDir('grep');
+export const getRipgrepMetadataPath = () => metadataPath(getRipgrepCacheDir());
+export const getRipgrepBinaryName: () => string = binaryName;
+const getRipgrepInstallLockPath = () =>
+  join(getRipgrepCacheDir(), '.ripgrep-install.lock');
 
 function installedBinaryCandidate(): string | null {
   if (existsSync(getRipgrepInstallLockPath())) return null;
@@ -125,12 +97,6 @@ function validateCachedBinary(binaryPath: string): void {
 
   assertBinarySha256(binarySha256, metadata.binarySha256);
   validateInstalledBinary(binaryPath);
-}
-
-export function ensureExecutable(binaryPath: string): void {
-  if (process.platform !== 'win32') {
-    chmodSync(binaryPath, 0o755);
-  }
 }
 
 function validateInstalledBinary(binaryPath: string): void {

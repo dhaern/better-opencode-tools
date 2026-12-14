@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { type FileHandle, open, rm, stat } from 'node:fs/promises';
+import { InvalidCachedBinaryError } from '@better-opencode/internal/rg/cache-paths';
 import { throwIfAborted } from '../../utils/abort';
 import { isMissingExecutableError } from '../../utils/process-output';
 
@@ -12,13 +13,6 @@ export async function fileStamp(file: string): Promise<string | undefined> {
         `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`,
     )
     .catch(() => undefined);
-}
-
-export class InvalidCachedBinaryError extends Error {
-  constructor(detail: string, options?: ErrorOptions) {
-    super(detail, options);
-    this.name = 'InvalidCachedBinaryError';
-  }
 }
 
 export const MAX_CACHE_METADATA_BYTES = 64 * 1024;

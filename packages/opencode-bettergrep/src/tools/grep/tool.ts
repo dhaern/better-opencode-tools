@@ -1,9 +1,13 @@
 import {
+  emitMetadataSafely,
+  resolveOpenCodeEffect,
+} from '@better-opencode/internal/host/effects';
+import { createPathExpander } from '@better-opencode/internal/host/paths';
+import {
   type PluginInput,
   type ToolDefinition,
   tool,
 } from '@opencode-ai/plugin';
-import { runOpenCodeSideEffect } from '../../utils/opencode-effects';
 import { GREP_DESCRIPTION, GREP_TOOL_ID } from './constants';
 import { formatGrepResult } from './format';
 import {
@@ -122,8 +126,12 @@ function buildResultMetadata(
     error: result.error,
     cwd: result.cwd,
     command: result.command,
+    ...(result.invocations && { invocations: result.invocations }),
     strategy,
     discovery_command: result.discoveryCommand,
+    ...(result.discoveryInvocations && {
+      discovery_invocations: result.discoveryInvocations,
+    }),
     replay_batch_count: result.replayBatchCount,
     replay_target_count: result.replayTargetCount,
     discovered_files: result.discoveredFiles,
@@ -153,23 +161,6 @@ function buildFailureMetadata(
   };
 }
 
-async function emitMetadataSafely(
-  ctx: {
-    metadata: (payload: {
-      title: string;
-      metadata: Record<string, unknown>;
-    }) => Promise<unknown> | unknown;
-  },
-  title: string,
-  metadata: Record<string, unknown>,
-): Promise<void> {
-  try {
-    await runOpenCodeSideEffect(ctx.metadata({ title, metadata }));
-  } catch {
-    // Metadata is best-effort.
-  }
-}
-
 export function createGrepTool(
   pluginCtx: PluginInput,
   options: CreateGrepToolOptions = {},
@@ -189,8 +180,9 @@ export function createGrepTool(
         normalized = normalizeGrepInput(rawArgs, ctx, pluginCtx);
         stage = 'permission';
 
-        const directory = ctx.directory ?? pluginCtx.directory;
-        const worktree = ctx.worktree ?? pluginCtx.worktree;
+        const expand = createPathExpander(ctx);
+        const directory = expand(ctx.directory ?? pluginCtx.directory);
+        const worktree = expand(ctx.worktree ?? pluginCtx.worktree);
 
         const externalSymlinks = normalized.followSymlinks
           ? await collectExternalSymlinkDestinations(
@@ -209,7 +201,7 @@ export function createGrepTool(
           externalSymlinks,
         );
 
-        await runOpenCodeSideEffect(
+        await resolveOpenCodeEffect(
           ctx.ask({
             permission: GREP_TOOL_ID,
             patterns: [normalized.pattern],

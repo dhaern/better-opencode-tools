@@ -1,24 +1,14 @@
 import { readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { resolveOpenCodeEffect } from '@better-opencode/internal/host/effects';
+import {
+  containsPath,
+  isEffectiveBoundary,
+  slash,
+} from '@better-opencode/internal/host/paths';
 import type { ToolContext } from '@opencode-ai/plugin';
-import { runOpenCodeSideEffect } from '../../utils/opencode-effects';
 import { createSearchAbortError } from './runtime';
 import type { NormalizedGrepInput } from './types';
-
-function contains(root: string, target: string): boolean {
-  const relative = path.relative(path.resolve(root), path.resolve(target));
-  return (
-    relative === '' ||
-    (relative !== '..' &&
-      !relative.startsWith(`..${path.sep}`) &&
-      !path.isAbsolute(relative))
-  );
-}
-
-function isEffectiveBoundary(root: string): boolean {
-  const resolved = path.resolve(root);
-  return resolved !== path.parse(resolved).root;
-}
 
 function isWithinProjectBoundary(
   directory: string,
@@ -26,8 +16,8 @@ function isWithinProjectBoundary(
   target: string,
 ): boolean {
   return (
-    (isEffectiveBoundary(directory) && contains(directory, target)) ||
-    (isEffectiveBoundary(worktree) && contains(worktree, target))
+    (isEffectiveBoundary(directory) && containsPath(directory, target)) ||
+    (isEffectiveBoundary(worktree) && containsPath(worktree, target))
   );
 }
 
@@ -166,57 +156,48 @@ export async function collectExternalSymlinkDestinations(
   return [...externals].map(([target, kind]) => ({ target, kind }));
 }
 
-function toExternalGlob(target: string, kind: 'directory' | 'file'): string {
-  const parentDir = kind === 'directory' ? target : path.dirname(target);
-  const normalizedParent = parentDir.replaceAll('\\', '/');
-  return normalizedParent.endsWith('/')
-    ? `${normalizedParent}*`
-    : `${normalizedParent}/*`;
-}
-
 export async function askExternalDirectoryPermissions(
   ctx: Pick<ToolContext, 'ask'>,
   normalized: NormalizedGrepInput,
   directory: string,
   worktree: string,
-  extraExternals: Array<{ target: string; kind: 'directory' | 'file' }> = [],
+  extraExternals: ExternalSymlinkDestination[] = [],
 ): Promise<void> {
-  const seen = new Set<string>();
+  type Destination = {
+    filepath: string;
+    parentDir: string;
+    kind: 'directory' | 'file';
+  };
+  const groups = new Map<string, Map<string, Destination>>();
 
-  const askFor = async (
-    target: string,
-    kind: 'directory' | 'file',
-  ): Promise<void> => {
-    if (
-      isWithinProjectBoundary(directory, worktree, target) ||
-      seen.has(target)
-    ) {
-      return;
-    }
+  function add(filepath: string, kind: Destination['kind']) {
+    if (isWithinProjectBoundary(directory, worktree, filepath)) return;
+    const parentDir = kind === 'directory' ? filepath : path.dirname(filepath);
+    const parent = slash(parentDir);
+    const glob = parent.endsWith('/') ? `${parent}*` : `${parent}/*`;
+    const group = groups.get(glob) ?? new Map<string, Destination>();
+    group.set(filepath, { filepath, parentDir, kind });
+    groups.set(glob, group);
+  }
 
-    seen.add(target);
-    const glob = toExternalGlob(target, kind);
-    await runOpenCodeSideEffect(
+  const targets = normalized.searchTargets ?? [normalized.searchPath];
+  for (const [index, target] of targets.entries()) {
+    add(target, normalized.searchTargetKinds[index] ?? 'directory');
+  }
+  for (const external of extraExternals) add(external.target, external.kind);
+
+  for (const [glob, group] of groups) {
+    const destinations = [...group.values()];
+    await resolveOpenCodeEffect(
       ctx.ask({
         permission: 'external_directory',
         patterns: [glob],
         always: [glob],
-        metadata: {
-          filepath: target,
-          parentDir: kind === 'directory' ? target : path.dirname(target),
-          kind,
-        },
+        metadata:
+          destinations.length === 1
+            ? destinations[0]
+            : { ...destinations[0], targets: destinations },
       }),
     );
-  };
-
-  const targets = normalized.searchTargets ?? [normalized.searchPath];
-  for (const [index, target] of targets.entries()) {
-    const kind = normalized.searchTargetKinds[index] ?? 'directory';
-    await askFor(target, kind);
-  }
-
-  for (const external of extraExternals) {
-    await askFor(external.target, external.kind);
   }
 }

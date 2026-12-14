@@ -48,27 +48,23 @@ export function normalizeReadArgs(input: ReadArgs): NormalizedReadArgs {
   const filePath = (input as { filePath?: unknown }).filePath;
   return {
     filePath: typeof filePath === 'string' ? filePath : '',
-    offset: clampInteger(
-      input.offset,
-      DEFAULT_OFFSET,
-      1,
-      Number.MAX_SAFE_INTEGER,
-    ),
+    offset:
+      clampInteger(
+        input.offset,
+        DEFAULT_OFFSET,
+        Number.MIN_SAFE_INTEGER,
+        Number.MAX_SAFE_INTEGER,
+      ) || DEFAULT_OFFSET,
     limit: clampInteger(input.limit, DEFAULT_READ_LIMIT, 1, MAX_READ_LIMIT),
   };
 }
 
-export function getDirectoryLimit(limit: number | undefined): number {
-  return clampInteger(limit, DEFAULT_DIRECTORY_LIMIT, 1, MAX_DIRECTORY_LIMIT);
+export function startLineFor(offset: number, total: number) {
+  return offset < 0 ? Math.max(1, total + 1 + offset) : offset;
 }
 
-export function truncateLine(line: string): {
-  value: string;
-  truncated: boolean;
-} {
-  return line.length <= MAX_LINE_LENGTH
-    ? { value: line, truncated: false }
-    : { value: `${line.slice(0, MAX_LINE_LENGTH)}…`, truncated: true };
+export function getDirectoryLimit(limit: number | undefined): number {
+  return clampInteger(limit, DEFAULT_DIRECTORY_LIMIT, 1, MAX_DIRECTORY_LIMIT);
 }
 
 export function splitLogicalLines(raw: string): string[] {
@@ -98,41 +94,42 @@ export function createOutputBudget(maxBytes = MAX_OUTPUT_BYTES) {
   };
 }
 
-export function selectBudgetedLines(
-  lines: string[],
-  offset: number,
+export function lineWindow(
+  startLine: number,
   limit: number,
-  maxBytes = MAX_OUTPUT_BYTES,
-): {
-  selected: string[];
-  truncatedByBytes: boolean;
-  truncatedByLineLength: boolean;
-  firstTruncatedLine?: number;
-  hasMore: boolean;
-} {
-  const startIndex = Math.max(offset - 1, 0);
-  const selected: string[] = [];
+  { maxLines, maxBytes }: ReadOutputLimits,
+) {
+  const lines: string[] = [];
   const budget = createOutputBudget(maxBytes);
+  const capacity = Math.min(limit, maxLines);
   let truncatedByBytes = false;
-  let truncatedByLineLength = false;
   let firstTruncatedLine: number | undefined;
-  for (const line of lines.slice(startIndex, startIndex + limit)) {
-    const normalized = truncateLine(line);
-    if (!budget.tryAdd(normalized.value)) {
-      truncatedByBytes = true;
-      break;
-    }
-    selected.push(normalized.value);
-    if (normalized.truncated) {
-      truncatedByLineLength = true;
-      firstTruncatedLine ??= offset + selected.length - 1;
-    }
-  }
   return {
-    selected,
-    truncatedByBytes,
-    truncatedByLineLength,
-    firstTruncatedLine,
-    hasMore: truncatedByBytes || startIndex + selected.length < lines.length,
+    get full() {
+      return truncatedByBytes || lines.length >= capacity;
+    },
+    add(line: string) {
+      const long = line.length > MAX_LINE_LENGTH;
+      const value = long ? `${line.slice(0, MAX_LINE_LENGTH)}…` : line;
+      if (!budget.tryAdd(value)) {
+        truncatedByBytes = true;
+        return;
+      }
+      if (long) firstTruncatedLine ??= startLine + lines.length;
+      lines.push(value);
+    },
+    finish(totalLines?: number) {
+      const endLine = startLine + lines.length - 1;
+      return {
+        lines,
+        startLine,
+        endLine,
+        totalLines,
+        truncatedByBytes,
+        firstTruncatedLine,
+        hasMore:
+          truncatedByBytes || totalLines === undefined || endLine < totalLines,
+      };
+    },
   };
 }

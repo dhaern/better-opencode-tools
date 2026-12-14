@@ -28,8 +28,8 @@ To run it from a local checkout, clone the repository, run `bun install` and
 
 ## OpenCode versions
 
-The same package supports OpenCode 1.19.5 and 2.2.2. In v2 it registers
-`glob` as a direct tool. External-directory approvals keep the requested
+The same package supports OpenCode 1.x from 1.19.5 and 2.x from 2.2.2.
+In v2 it registers `glob` as a direct tool. External-directory approvals keep the requested
 directory pattern and save an allow rule for the enclosing Git or Mercurial
 project root, or the requested directory when no project root is found.
 
@@ -44,20 +44,24 @@ applies its own output truncation separately.
 | `path`       | working directory | Directory to search.                                                            |
 | `limit`      | 500               | Maximum number of paths returned.                                               |
 | `sort_by`    | `mtime`           | `mtime`, `path` or `none`.                                                      |
-| `sort_order` | none              | `asc` or `desc`.                                                                |
+| `sort_order` | depends on sort   | Defaults to `desc` for `mtime` and `asc` for `path`.                            |
 | `hidden`     | `true`            | Include hidden files. Ignore rules apply as described below.                    |
-| `timeout_ms` | 80,000            | Deadline for the whole call, including binary resolution and any first install. |
+| `timeout_ms` | 80,000            | Covers resolution, installation and search. Permission prompts pause the clock. |
 
 The default limit is deliberately low, so a broad pattern does not flood the
 conversation with paths. Raise `limit` when you need more.
 
-Output is plain paths with the native tool's empty-result and timeout messages,
-so agents can use it as a drop-in replacement.
+If the search finishes with no matches, betterglob returns `No files found`.
+If a running search times out, betterglob returns the paths collected so far
+followed by `Search timed out before completing.` A timeout during preparation
+fails the call before the search starts.
 
 ## 🛡️ How it handles processes
 
-- A search that reaches its limit stops ripgrep immediately; SIGKILL follows
-  only if it has not closed after the kill grace. Output drain is bounded.
+- The first complete path beyond `limit` stops ripgrep and marks the results as
+  truncated. Exactly `limit` paths with no extra result count as complete.
+  SIGKILL follows only if the process has not closed after the kill grace.
+  Output drain is bounded.
 - Timeout and cancellation stop the process, including a wrapper's child because
   ripgrep runs in its own process group on POSIX.
 - Paths are read NUL-delimited, so unusual file names stay intact.
@@ -96,19 +100,23 @@ the [repository README](https://github.com/dhaern/better-opencode-tools#readme).
 ## ⚠️ Known limitations
 
 - On Windows, only the launched process is stopped with `child.kill()`, as in 1.0.1.
+- On Windows, an absolute `path` written with an 8.3 alias or another spelling of
+  a junction may require `external_directory` permission even when it points
+  inside the project, because glob checks the requested path before resolving it.
+  Relative paths and the session's own spelling work as usual.
 - `sort_by: "mtime"` relies on ripgrep's modified-time sorting. On a very broad
   search, ripgrep may not stream useful partial paths before a timeout.
-- The first run may need network access if the plugin has to download a managed
-  ripgrep binary.
+- If no usable ripgrep is available, the plugin asks for `install_ripgrep`
+  permission before downloading and verifying a managed copy.
 - On Bun hosts on Linux and macOS, a working `node` executable must be on `PATH`.
 - The first managed ripgrep installation loads `proper-lockfile`, which patches
   some Node process and fs functions and signal listeners.
-- Ignore files such as `.gitignore` always apply to a pattern that matches
-  every path (`*`, `**`, `**/*`). Any other pattern is a ripgrep override, as in
-  OpenCode's native glob: it also returns the ignored or hidden files it names
-  (`*.log`, `.env*`), and `packages/**` also descends into ignored directories
-  below `packages/`, such as nested `node_modules`. To list an ignored
-  directory, pass it as `path`.
+- Ignore files such as `.gitignore` apply to patterns that match every path
+  (`*`, `**`, `**/*`). Other positive patterns override ripgrep's ignore and
+  hidden-file rules for matching paths. For example, `*.log` can return ignored
+  logs, and `.env*` can return `.env` even with `hidden: false`. The pattern
+  `packages/**` also descends into ignored directories below `packages/`, such
+  as nested `node_modules`. To list an ignored directory, pass it as `path`.
 - Symlink traversal is disabled. `follow_symlinks: true` is rejected, because an
   `rg --follow` process cannot be confined to the destinations authorized before
   it starts.

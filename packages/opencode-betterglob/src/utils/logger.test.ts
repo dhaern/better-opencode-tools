@@ -1,5 +1,3 @@
-/// <reference types="bun-types" />
-
 import { expect, spyOn, test } from 'bun:test';
 import fs from 'node:fs';
 import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';

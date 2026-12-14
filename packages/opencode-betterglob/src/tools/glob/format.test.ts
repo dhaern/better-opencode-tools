@@ -1,185 +1,90 @@
-/// <reference types="bun-types" />
-import { describe, expect, test } from 'bun:test';
+import { expect, test } from 'bun:test';
 import path from 'node:path';
-import { parseGlobOutputSummary } from '../../hooks/glob-render-metadata';
-import { buildTruncatedNote, formatGlobResult } from './format';
+import {
+  createGlobRenderMetadataHook,
+  parseGlobOutputSummary,
+} from '../../hooks/glob-render-metadata';
+import { formatGlobResult } from './format';
 import { normalizeGlobInputAsync } from './normalize';
 import { createRepoContext, createTempTracker } from './test-helpers';
 import type { GlobSearchResult } from './types';
 
-describe('tools/glob/format', () => {
-  const temps = createTempTracker();
-
-  function createResult(repoDir: string): GlobSearchResult {
-    return {
-      files: [path.join(repoDir, 'src', 'a.ts')],
-      count: 1,
+const temps = createTempTracker();
+test('empty, interrupted and failed output round trips through the fallback parser', async () => {
+  const dir = temps.createRepo();
+  const input = await normalizeGlobInputAsync(
+    { pattern: '*.ts', limit: 1 },
+    createRepoContext(dir),
+  );
+  const file = path.join(dir, 'src', 'a.ts');
+  const render = (changes: Partial<GlobSearchResult>) =>
+    formatGlobResult(input, {
+      files: [],
+      count: 0,
       backend: 'rg',
       truncated: false,
       incomplete: false,
       timedOut: false,
       cancelled: false,
       exitCode: 0,
-      cwd: repoDir,
+      cwd: dir,
       stderr: '',
-    };
-  }
-
-  test('formats absolute paths one per line', async () => {
-    const repoDir = temps.createRepo();
-    const input = await normalizeGlobInputAsync(
-      { pattern: '*.ts', path: 'src' },
-      createRepoContext(repoDir) as any,
-    );
-
-    expect(formatGlobResult(input, createResult(repoDir))).toBe(
-      path.join(repoDir, 'src', 'a.ts'),
-    );
-  });
-
-  test('formats empty output exactly as native glob', async () => {
-    const repoDir = temps.createRepo();
-    const input = await normalizeGlobInputAsync(
-      { pattern: '*.missing', path: 'src' },
-      createRepoContext(repoDir) as any,
-    );
-
-    expect(
-      formatGlobResult(input, {
-        ...createResult(repoDir),
-        files: [],
-        count: 0,
-      }),
-    ).toBe('No files found');
-  });
-
-  test('formats truncation note exactly as native glob', async () => {
-    const repoDir = temps.createRepo();
-    const input = await normalizeGlobInputAsync(
-      { pattern: '*.ts', path: 'src', limit: 1 },
-      createRepoContext(repoDir) as any,
-    );
-    const output = formatGlobResult(input, {
-      ...createResult(repoDir),
-      truncated: true,
+      ...changes,
     });
-
-    expect(output).toBe(
-      `${path.join(repoDir, 'src', 'a.ts')}\n\n${buildTruncatedNote(1)}`,
-    );
-    expect(buildTruncatedNote(1)).toBe(
-      '(Results are truncated: reached the 1-result limit. Consider using a more specific path or pattern.)',
-    );
+  const empty = render({});
+  expect(empty).toBe('No files found');
+  const timed = render({ timedOut: true, incomplete: true });
+  expect(timed).toBe('Search timed out before completing.');
+  expect(parseGlobOutputSummary(`${empty}\n\n${timed}`).count).toBe(0);
+  expect(render({ cancelled: true, incomplete: true })).toBe(
+    'Search was cancelled before completing.',
+  );
+  const partial = render({
+    files: [file],
+    count: 1,
+    truncated: true,
+    incomplete: true,
   });
-
-  test('formats backend errors honestly instead of as empty results', async () => {
-    const repoDir = temps.createRepo();
-    const input = await normalizeGlobInputAsync(
-      { pattern: '*.ts', path: 'src' },
-      createRepoContext(repoDir) as any,
-    );
-
-    expect(
-      formatGlobResult(input, {
-        ...createResult(repoDir),
-        files: [],
-        count: 0,
-        error: 'rg not available',
-        exitCode: 1,
-      }),
-    ).toBe('glob search failed.\nrg not available');
+  expect(partial).toBe(
+    `${file}\n\n(Results are truncated: reached the 1-result limit. Consider using a more specific path or pattern.)\n\nSearch stopped before completing.`,
+  );
+  expect(parseGlobOutputSummary(partial)).toEqual({
+    count: 1,
+    truncated: true,
   });
-
-  test('formats timeout separately from truncation', async () => {
-    const repoDir = temps.createRepo();
-    const input = await normalizeGlobInputAsync(
-      { pattern: '*.ts', path: 'src' },
-      createRepoContext(repoDir) as any,
-    );
-
-    expect(
-      formatGlobResult(input, {
-        ...createResult(repoDir),
-        files: [],
-        count: 0,
-        incomplete: true,
-        timedOut: true,
-      }),
-    ).toBe('Search timed out before completing.');
+  const failure = render({ error: 'backend failed', timedOut: true });
+  expect(failure).toBe('glob search failed.\nbackend failed');
+  expect(parseGlobOutputSummary(failure)).toEqual({
+    count: 0,
+    truncated: false,
   });
+});
 
-  test('golden format and fallback parser matrix', async () => {
-    const repoDir = temps.createRepo();
-    const file = path.join(repoDir, 'src', 'a.ts');
-    const input = await normalizeGlobInputAsync(
-      { pattern: '*.ts', path: 'src', limit: 1 },
-      createRepoContext(repoDir) as any,
-    );
-    // t=timeout, c=cancelled, i=incomplete, x=truncated.
-    for (const [label, status, note, count] of [
-      ['empty', '', '', 0],
-      ['timeout', 't', 'Search timed out before completing.', 0],
-      ['cancelled', 'c', 'Search was cancelled before completing.', 0],
-      ['incomplete', 'i', 'Search stopped before completing.', 0],
-      ['timeout wins', 'tci', 'Search timed out before completing.', 0],
-      ['cancel wins', 'ci', 'Search was cancelled before completing.', 0],
-      ['rows', '', '', 1],
-      ['truncated rows', 'x', '', 1],
-      ['truncated timeout', 'xt', 'Search timed out before completing.', 1],
-      [
-        'truncated cancelled',
-        'xc',
-        'Search was cancelled before completing.',
-        1,
-      ],
-      ['truncated incomplete', 'xi', 'Search stopped before completing.', 1],
-    ] as const) {
-      const flags = {
-        timedOut: status.includes('t'),
-        cancelled: status.includes('c'),
-        incomplete: status.includes('i'),
-        truncated: status.includes('x'),
-      };
-      const truncated = flags.truncated;
-      const result = {
-        ...createResult(repoDir),
-        files: count ? [file] : [],
-        count,
-        ...flags,
-      };
-      const output = formatGlobResult(input, result);
-      const expected = count
-        ? [
-            file,
-            ...(truncated ? ['', buildTruncatedNote(1)] : []),
-            ...(note ? ['', note] : []),
-          ].join('\n')
-        : note || 'No files found';
-      expect({ label, output }).toEqual({ label, output: expected });
-      expect({ label, summary: parseGlobOutputSummary(output) }).toEqual({
-        label,
-        summary: { count, truncated },
-      });
-    }
+test('the glob hook hydrates legacy output but trusts metadata over newline-containing paths', async () => {
+  const after = createGlobRenderMetadataHook()['tool.execute.after'];
+  const input = { tool: 'glob', args: { pattern: '**/*.ts' } };
+  const output =
+    '/a.ts\n/b.ts\n\n(Results are truncated: showing first 2 results. Consider using a more specific path or pattern.)';
+  const fallback = { output, title: '', metadata: { truncated: false } };
+  await after({ ...input, tool: 'grep' }, fallback);
+  expect(fallback.title).toBe('');
+  await after(input, fallback);
+  expect(fallback.title).toBe('**/*.ts');
+  expect(fallback.metadata).toMatchObject({
+    count: 2,
+    truncated: true,
+    search_truncated: true,
   });
-
-  test('errors override all status flags and yield zero rows on fallback parsing', async () => {
-    const repoDir = temps.createRepo();
-    const input = await normalizeGlobInputAsync(
-      { pattern: '*.ts' },
-      createRepoContext(repoDir) as any,
-    );
-    const output = formatGlobResult(input, {
-      ...createResult(repoDir),
-      truncated: true,
-      incomplete: true,
-      timedOut: true,
-      error: 'backend failed',
-    });
-    expect(output).toBe('glob search failed.\nbackend failed');
-    expect(parseGlobOutputSummary(output)).toEqual({
-      count: 0,
-      truncated: false,
-    });
+  const actual = {
+    output,
+    title: 'existing',
+    metadata: { count: 1, truncated: true, search_truncated: false },
+  };
+  await after(input, actual);
+  expect(actual.title).toBe('existing');
+  expect(actual.metadata).toEqual({
+    count: 1,
+    truncated: true,
+    search_truncated: false,
   });
 });

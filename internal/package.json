@@ -1,0 +1,24 @@
+{
+  "name": "@better-opencode/internal",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./host/*": "./src/host/*.ts",
+    "./rg/*": "./src/rg/*.ts",
+    "./test/*": "./test/*.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "check": "biome check . ../biome.json",
+    "format": "biome format . ../biome.json --write"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@opencode-ai/plugin": "1.19.6",
+    "@opencode/plugin": "2.5.1",
+    "@types/node": "^26.6.12",
+    "bun-types": "1.4.5",
+    "effect": "4.2.1",
+    "typescript": "7.0.2"
+  }
+}

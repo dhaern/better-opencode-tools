@@ -6,7 +6,7 @@ export const DEFAULT_OFFSET = 1;
 export const MAX_LINE_LENGTH = 4096;
 export const SAMPLE_BYTES = 8192;
 export const FAST_PATH_MAX_BYTES = 1024 * 1024;
-// Upper bound for base64-embedded image/PDF attachments; larger files are
+// Upper bound for base64-embedded attachments; larger files are
 // reported as an error instead of ballooning memory and provider payloads.
 export const MAX_EMBEDDED_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 export const MAX_OUTPUT_BYTES = 512 * 1024;
@@ -24,6 +24,7 @@ Usage:
 - Args: filePath, offset?, limit?
 - filePath accepts absolute, session-relative, and \`~/\` paths
 - Returns numbered lines for files and one entry per line for directories
-- Supports text, directories, notebooks, images, PDFs, and binary detection
-- Images and PDFs are returned as embedded base64 attachments
+- Negative offsets count from the end of a file; limit still reads forward
+- Supports text, directories, notebooks, and binary detection
+- Supported images, PDFs, audio and video are returned as embedded base64 attachments
 - Known limitation: unlike the native read tool, this override cannot auto-load nested AGENTS.md instructions for the file's subproject (not exposed by the plugin API)`;

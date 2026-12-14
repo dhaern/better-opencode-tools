@@ -3,9 +3,10 @@ import { readBoundedBytes } from './attachments';
 import { MAX_PARSED_NOTEBOOK_BYTES } from './constants';
 import {
   LEGACY_OUTPUT_LIMITS,
+  lineWindow,
   type ReadOutputLimits,
-  selectBudgetedLines,
   splitLogicalLines,
+  startLineFor,
 } from './limits';
 import { readTextWindow } from './text-reader';
 import type { NotebookReadResult } from './types';
@@ -21,10 +22,6 @@ function isNotebookCell(cell: unknown): cell is NotebookCell {
   }
   const type = (cell as { cell_type?: unknown }).cell_type;
   return typeof type === 'string' && type.length > 0 && !/[\r\n]/.test(type);
-}
-
-export function shouldParseNotebook(sizeBytes: number): boolean {
-  return sizeBytes <= MAX_PARSED_NOTEBOOK_BYTES;
 }
 
 function notebookLines(raw: string): string[] {
@@ -58,7 +55,7 @@ export async function readNotebook(
   outputLimits: ReadOutputLimits = LEGACY_OUTPUT_LIMITS,
 ): Promise<Omit<NotebookReadResult, 'path'>> {
   signal?.throwIfAborted();
-  if (shouldParseNotebook(size)) {
+  if (size <= MAX_PARSED_NOTEBOOK_BYTES) {
     try {
       const raw = await readBoundedBytes(
         handle,
@@ -67,23 +64,14 @@ export async function readNotebook(
         size,
       );
       const lines = notebookLines(raw.toString('utf8'));
-      const selection = selectBudgetedLines(
-        lines,
-        offset,
-        Math.min(limit, outputLimits.maxLines),
-        outputLimits.maxBytes,
-      );
+      const startLine = startLineFor(offset, lines.length);
+      const window = lineWindow(startLine, limit, outputLimits);
+      for (let i = startLine - 1; i < lines.length && !window.full; i++)
+        window.add(lines[i]);
       return {
         kind: 'notebook',
         mode: 'parsed',
-        content: selection.selected.join('\n'),
-        startLine: offset,
-        endLine: offset + selection.selected.length - 1,
-        totalLines: lines.length,
-        truncatedByBytes: selection.truncatedByBytes,
-        truncatedByLineLength: selection.truncatedByLineLength,
-        firstTruncatedLine: selection.firstTruncatedLine,
-        hasMore: selection.hasMore,
+        ...window.finish(lines.length),
       };
     } catch {
       signal?.throwIfAborted();

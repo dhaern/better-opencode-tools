@@ -1,8 +1,15 @@
-import { stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Plugin } from '@opencode/plugin';
 import type { Info } from '@opencode/plugin/promise/tool';
 import { type ToolDefinition, tool } from '@opencode-ai/plugin';
+import {
+  containsPath,
+  createPathExpander,
+  isEffectiveBoundary,
+  type PermissionContext,
+  slash,
+} from './paths';
 
 type Options = {
   args?: ToolDefinition['args'];
@@ -11,20 +18,8 @@ type Options = {
   metadata?: (metadata: Record<string, unknown>, output: string) => void;
 };
 
-const json = (value: Record<string, unknown>): Record<string, unknown> =>
+export const json = (value: Record<string, unknown>): Record<string, unknown> =>
   JSON.parse(JSON.stringify(value));
-
-const slash = (value: string) => value.replaceAll('\\', '/');
-
-function contains(root: string, target: string): boolean {
-  const relative = path.relative(root, target);
-  return (
-    relative === '' ||
-    (relative !== '..' &&
-      !relative.startsWith(`..${path.sep}`) &&
-      !path.isAbsolute(relative))
-  );
-}
 
 async function projectRoot(directory: string): Promise<string> {
   for (let current = directory; ; current = path.dirname(current)) {
@@ -49,7 +44,7 @@ export function adaptTool(
   name: 'grep' | 'glob' | 'read',
   legacy: ToolDefinition,
   options: Options = {},
-): Info {
+) {
   const object = tool.schema.object(options.args ?? legacy.args);
   const standard = object['~standard'];
   const inputSchema = tool.schema.toJSONSchema(object, {
@@ -76,7 +71,9 @@ export function adaptTool(
     },
     options: { codemode: false },
     async execute(input, toolCtx) {
-      const result = await legacy.execute(options.input?.(input) ?? input, {
+      const expand = createPathExpander();
+      const execution = {
+        expandPermissionPath: expand,
         sessionID: toolCtx.sessionID,
         messageID: toolCtx.messageID,
         agent: toolCtx.agent,
@@ -100,18 +97,27 @@ export function adaptTool(
               ),
             );
           } else if (name === 'read' && ask.permission === 'read') {
-            const resource = (absolute: string) => {
-              const internal =
-                contains(directory, absolute) ||
-                (worktree !== path.parse(worktree).root &&
-                  contains(worktree, absolute));
-              return slash(
-                internal ? path.relative(directory, absolute) || '.' : absolute,
-              );
-            };
-            const lexical = resource(String(ask.metadata.resolved_path));
-            const real = resource(String(ask.metadata.access_path));
-            resources = lexical === real ? [lexical] : [lexical, real];
+            const session = expand(directory);
+            const project = expand(worktree);
+            let physical = process.platform === 'win32' ? undefined : session;
+            const unique = new Set<string>();
+            for (const file of [
+              expand(String(ask.metadata.resolved_path)),
+              String(ask.metadata.access_path),
+            ]) {
+              let base: string | undefined;
+              if (containsPath(session, file)) base = session;
+              else if (
+                isEffectiveBoundary(project) &&
+                containsPath(project, file)
+              ) {
+                // Glob can return the physical path of a session opened through a junction.
+                physical ??= await realpath(session).catch(() => session);
+                base = physical;
+              }
+              unique.add(slash(base ? path.relative(base, file) || '.' : file));
+            }
+            resources = [...unique];
             save = ['*'];
           }
           await ctx.permission.assert({
@@ -128,19 +134,15 @@ export function adaptTool(
             },
           });
         },
-      });
+      } satisfies PermissionContext;
+      const result = await legacy.execute(
+        options.input?.(input) ?? input,
+        execution,
+      );
       const output = typeof result === 'string' ? result : result.output;
       const metadata = typeof result === 'string' ? {} : { ...result.metadata };
+      delete metadata.truncated;
       options.metadata?.(metadata, output);
-      if (name === 'read') {
-        metadata.truncated = Boolean(
-          metadata.has_more ||
-            metadata.truncated_by_bytes ||
-            metadata.truncated_by_line_length,
-        );
-      } else {
-        delete metadata.truncated;
-      }
       const attachments =
         typeof result === 'string' ? undefined : result.attachments;
       return {
@@ -160,5 +162,5 @@ export function adaptTool(
         metadata: json(metadata),
       };
     },
-  };
+  } satisfies Info;
 }

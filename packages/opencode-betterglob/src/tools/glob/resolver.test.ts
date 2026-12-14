@@ -1,457 +1,370 @@
-/// <reference types="bun-types" />
-
-import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import fs from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
+import { afterEach, expect, mock, spyOn, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import fs, {
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  symlinkSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { join, relative } from 'node:path';
+import { ensureSupervisorRuntime } from '../../utils/process-output';
 import {
   CleanupUnconfirmedError,
   SupervisorRuntimeError,
 } from '../../utils/process-supervisor';
 import {
+  resolveGlobCliAsync as preflight,
   resetGlobCliResolverForTests,
-  resolveGlobCliAsync,
-  resolveGlobCliWithAutoInstall,
+  resolveGlobCliWithAutoInstall as resolve,
 } from './resolver';
+import {
+  getRipgrepBinaryName,
+  getRipgrepCacheDir,
+  getRipgrepMetadataPath,
+} from './rg-cache';
+import { createTempTracker } from './test-helpers';
 
-describe('tools/glob/resolver', () => {
-  afterEach(() => {
-    resetGlobCliResolverForTests();
-  });
-
-  for (const stage of ['runtime', 'probe', 'cache'] as const) {
-    test.each([
-      new SupervisorRuntimeError(),
-      new CleanupUnconfirmedError('validation supervisor died'),
-    ])(
-      `${stage} infrastructure rejection never resolves missing-rg or permits installation: %s`,
-      async (error) => {
-        let installs = 0;
-        const deps = {
-          ensureSupervisorRuntimeAsync: async () => {
-            if (stage === 'runtime') throw error;
-          },
-          findExecutableAsync: async () =>
-            stage === 'probe' ? '/system/rg' : null,
-          validateExecutableAsync: async () => {
-            throw error;
-          },
-          // Inject the cache boundary: downloader must preserve the original
-          // validation rejection for this contract to hold in production.
-          getInstalledRipgrepPathAsync: async () => {
-            throw error;
-          },
-          installLatestStableRipgrep: async () => {
-            installs++;
-            return '/managed/rg';
-          },
-        };
-        await expect(resolveGlobCliAsync(deps)).rejects.toBe(error);
-        await expect(resolveGlobCliWithAutoInstall(deps)).rejects.toBe(error);
-        await expect(
-          resolveGlobCliWithAutoInstall(deps, undefined, {
-            allowAutoInstall: true,
-          }),
-        ).rejects.toBe(error);
-        expect(installs).toBe(0);
-      },
-    );
+const { createDir: temp } = createTempTracker();
+const posix = process.platform === 'win32' ? test.skip : test;
+const env = {
+  PATH: process.env.PATH,
+  XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
+};
+const node = Bun.which('node');
+const missing = {
+  ensureSupervisorRuntimeAsync: async () => {},
+  findExecutableAsync: async () => null,
+  getInstalledRipgrepPathAsync: async () => null,
+};
+const allowed = { allowAutoInstall: true };
+afterEach(() => {
+  resetGlobCliResolverForTests();
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
   }
+});
+function isolate() {
+  const dir = temp();
+  if (!node) throw new Error('node required');
+  symlinkSync(node, join(dir, 'node'));
+  process.env.PATH = dir;
+  process.env.XDG_CACHE_HOME = dir;
+  return dir;
+}
+const executable = (path: string, body: string) =>
+  writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+const counter = (path: string) => `printf x >> '${path}'\necho ripgrep`;
+const probes = (path: string) => readFileSync(path, 'utf8').length;
 
-  test.each([
-    new SupervisorRuntimeError(),
-    new CleanupUnconfirmedError('publication validation supervisor died'),
-  ])(
-    'preserves infrastructure errors from an authorized installation: %s',
-    async (error) => {
-      let logs = 0;
-      await expect(
-        resolveGlobCliWithAutoInstall(
-          {
-            ensureSupervisorRuntimeAsync: async () => {},
-            findExecutableAsync: async () => null,
-            getInstalledRipgrepPathAsync: async () => null,
-            installLatestStableRipgrep: async () => {
-              throw error;
-            },
-            logger: () => {
-              logs++;
-            },
-          },
-          undefined,
-          { allowAutoInstall: true },
-        ),
-      ).rejects.toBe(error);
-      expect(logs).toBe(0);
-    },
-  );
+test('infrastructure errors never become absence, fallback installs or ordinary diagnostics', async () => {
+  const failure = new CleanupUnconfirmedError('supervisor died');
+  const fail = async () => {
+    throw failure;
+  };
+  const install = mock(fail);
+  const logger = mock(() => {});
+  const deps = { ...missing, installLatestStableRipgrep: install, logger };
+  await expect(
+    resolve(
+      { ...deps, getInstalledRipgrepPathAsync: fail },
+      undefined,
+      allowed,
+    ),
+  ).rejects.toBe(failure);
+  expect(install).not.toHaveBeenCalled();
+  await expect(resolve(deps, undefined, allowed)).rejects.toBe(failure);
+  expect(logger).not.toHaveBeenCalled();
+});
 
-  test.skipIf(process.platform === 'win32')(
-    'real probe supervisor death cannot become absence or authorize auto-install',
-    async () => {
-      const dir = await mkdtemp(
-        path.join(os.tmpdir(), 'betterglob-probe-death-'),
-      );
-      const executable = path.join(dir, 'rg');
-      let cacheReads = 0;
-      let installs = 0;
-      // Only the private supervisor is this shell's parent. The shell exits too;
-      // no persistent descendant or saved-PGID test teardown is needed.
-      await writeFile(executable, '#!/bin/sh\nkill -KILL "$PPID"\nexit 0\n', {
-        mode: 0o755,
-      });
-      const deps = {
-        findExecutableAsync: async () => executable,
-        getInstalledRipgrepPathAsync: async () => {
-          cacheReads++;
-          return null;
-        },
-        installLatestStableRipgrep: async () => {
-          installs++;
-          return '/managed/rg';
-        },
-      };
-      try {
-        await expect(resolveGlobCliAsync(deps)).rejects.toBeInstanceOf(
-          CleanupUnconfirmedError,
-        );
-        await expect(
-          resolveGlobCliWithAutoInstall(deps, undefined, {
-            allowAutoInstall: true,
-          }),
-        ).rejects.toBeInstanceOf(CleanupUnconfirmedError);
-        expect(cacheReads).toBe(0);
-        expect(installs).toBe(0);
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    },
-  );
-
-  test.skipIf(process.platform === 'win32')(
-    'real probe propagates EACCES but allows ENOENT and negative validation',
-    async () => {
-      const dir = await mkdtemp(
-        path.join(os.tmpdir(), 'betterglob-probe-errors-'),
-      );
-      const denied = path.join(dir, 'denied');
-      const negative = path.join(dir, 'negative');
-      await writeFile(denied, '#!/bin/sh\necho ripgrep\n', { mode: 0o600 });
-      await writeFile(negative, '#!/bin/sh\necho ripgrep\nexit 1\n', {
-        mode: 0o755,
-      });
-      const deps = (file: string) => ({
-        findExecutableAsync: async () => file,
-        getInstalledRipgrepPathAsync: async () => null,
-      });
-      try {
-        await expect(resolveGlobCliAsync(deps(denied))).rejects.toMatchObject({
-          code: 'EACCES',
-        });
-        for (const file of [path.join(dir, 'missing'), negative]) {
-          await expect(resolveGlobCliAsync(deps(file))).resolves.toMatchObject({
-            source: 'missing-rg',
-          });
-        }
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    },
-  );
-
-  test.each([
-    ['valid system', true, null, '/usr/bin/rg', 'system-rg'],
-    ['managed fallback', false, '/managed/rg', '/managed/rg', 'managed-rg'],
-    ['missing', false, null, 'rg', 'missing-rg'],
-  ] as const)(
-    'resolves %s with precedence',
-    async (_name, valid, managed, path, source) => {
-      await expect(
-        resolveGlobCliAsync({
-          ensureSupervisorRuntimeAsync: async () => {},
-          findExecutableAsync: async () => '/usr/bin/rg',
-          validateExecutableAsync: async () => valid,
-          getInstalledRipgrepPathAsync: async () => managed,
-        }),
-      ).resolves.toEqual({ path, backend: 'rg', source });
-    },
-  );
-
-  test.skipIf(process.platform === 'win32' || !process.versions.bun)(
-    'missing node fails preflight before validation, managed cache or authorized installation',
-    async () => {
-      const dir = await mkdtemp(path.join(os.tmpdir(), 'betterglob-no-node-'));
-      const originalPath = process.env.PATH;
-      const calls: string[] = [];
-      const deps = {
-        findExecutableAsync: async () => {
-          calls.push('find');
-          return '/system/rg';
-        },
-        validateExecutableAsync: async () => {
-          calls.push('validate');
-          return true;
-        },
-        getInstalledRipgrepPathAsync: async () => {
-          calls.push('managed');
-          return null;
-        },
-        installLatestStableRipgrep: async () => {
-          calls.push('install');
-          return '/managed/rg';
-        },
-      };
-      process.env.PATH = dir;
-      try {
-        await expect(resolveGlobCliAsync(deps)).rejects.toBeInstanceOf(
-          SupervisorRuntimeError,
-        );
-        await expect(
-          resolveGlobCliWithAutoInstall(deps, undefined, {
-            allowAutoInstall: true,
-          }),
-        ).rejects.toMatchObject({ code: 'SUPERVISOR_RUNTIME_UNAVAILABLE' });
-        await expect(
-          resolveGlobCliWithAutoInstall(deps),
-        ).rejects.toBeInstanceOf(SupervisorRuntimeError);
-        expect(calls).toEqual(['find', 'find', 'find']);
-      } finally {
-        if (originalPath === undefined) delete process.env.PATH;
-        else process.env.PATH = originalPath;
-        await rm(dir, { recursive: true, force: true });
-      }
-    },
-  );
-
-  test('uses an asynchronous executable probe in the execution resolver', async () => {
-    let probed = false;
+posix(
+  'a dead validation supervisor cannot authorize an installation',
+  async () => {
+    const file = join(temp(), 'rg');
+    // This command runs only under the private probe supervisor.
+    executable(file, 'kill -KILL "$PPID"');
+    const cache = mock(async () => null);
+    const install = mock(async () => file);
     await expect(
-      resolveGlobCliAsync({
-        findExecutableAsync: async () => '/system/rg',
-        validateExecutableAsync: async () => {
-          probed = true;
-          return true;
-        },
-        getInstalledRipgrepPathAsync: async () => null,
-      }),
-    ).resolves.toEqual({
-      path: '/system/rg',
-      backend: 'rg',
-      source: 'system-rg',
-    });
-    expect(probed).toBe(true);
-  });
-
-  test('cancels an asynchronous executable probe', async () => {
-    const controller = new AbortController();
-    const pending = resolveGlobCliAsync(
-      {
-        findExecutableAsync: async () => '/system/rg',
-        validateExecutableAsync: async (_file, signal) =>
-          new Promise<boolean>((_resolve, reject) => {
-            signal?.addEventListener(
-              'abort',
-              () => reject(new Error('probe aborted')),
-              { once: true },
-            );
-          }),
-        getInstalledRipgrepPathAsync: async () => null,
-      },
-      controller.signal,
-    );
-    controller.abort();
-
-    await expect(pending).rejects.toThrow(/cancelled|aborted/i);
-  });
-
-  test('cancels PATH lookup and observes its late rejection', async () => {
-    const controller = new AbortController();
-    let rejectLookup!: (error: Error) => void;
-    const lookup = new Promise<string | null>((_resolve, reject) => {
-      rejectLookup = reject;
-    });
-    let receivedSignal: AbortSignal | undefined;
-    const pending = resolveGlobCliAsync(
-      {
-        ensureSupervisorRuntimeAsync: async () => {},
-        findExecutableAsync: (_name, signal) => {
-          receivedSignal = signal;
-          return lookup;
-        },
-      },
-      controller.signal,
-    );
-    // The lookup remains pending while the event loop processes cancellation.
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    controller.abort();
-    await expect(pending).rejects.toThrow(/cancelled/i);
-    expect(receivedSignal).toBe(controller.signal);
-    rejectLookup(new Error('late lookup failure'));
-    await new Promise<void>((resolve) => setImmediate(resolve));
-  });
-
-  test('resolves a real PATH executable without synchronous filesystem calls', async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'betterglob-resolver-'));
-    const executable = path.join(dir, 'rg');
-    const originalPath = process.env.PATH;
-    await writeFile(executable, '#!/bin/sh\necho ripgrep 14.1.1\n', {
-      mode: 0o755,
-    });
-    process.env.PATH = `${dir}${path.delimiter}${originalPath ?? ''}`;
-    const syncCalls = [
-      spyOn(fs, 'statSync'),
-      spyOn(fs, 'lstatSync'),
-      spyOn(fs, 'accessSync'),
-      spyOn(fs, 'existsSync'),
-      spyOn(fs, 'readFileSync'),
-    ];
-    try {
-      const resolved = await resolveGlobCliAsync({
-        findExecutableAsync: async () => executable,
-        getInstalledRipgrepPathAsync: async () => null,
-        validateExecutableAsync: async () => true,
-      });
-      expect(resolved).toEqual({
-        path: executable,
-        backend: 'rg',
-        source: 'system-rg',
-      });
-      for (const call of syncCalls) expect(call).not.toHaveBeenCalled();
-    } finally {
-      for (const call of syncCalls) call.mockRestore();
-      if (originalPath === undefined) delete process.env.PATH;
-      else process.env.PATH = originalPath;
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  test('reports what the system rg check found when auto-install fails', async () => {
-    await expect(
-      resolveGlobCliWithAutoInstall(
+      resolve(
         {
-          ensureSupervisorRuntimeAsync: async () => {},
-          findExecutableAsync: async () => '/opt/bin/rg',
-          validateExecutableAsync: async () => false,
-          getInstalledRipgrepPathAsync: async () => null,
-          installLatestStableRipgrep: async () => {
-            throw new Error('network down');
-          },
-          logger: () => {},
+          findExecutableAsync: async () => file,
+          getInstalledRipgrepPathAsync: cache,
+          installLatestStableRipgrep: install,
         },
         undefined,
-        { allowAutoInstall: true },
+        allowed,
       ),
-    ).rejects.toThrow(
-      'Checked: system rg at /opt/bin/rg failed its --version check; no valid managed rg. Auto-install error: network down',
-    );
-  });
+    ).rejects.toBeInstanceOf(CleanupUnconfirmedError);
+    expect(cache).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+  },
+);
 
-  test('cancels a pending failure logger and observes its late rejection', async () => {
-    const controller = new AbortController();
-    let started!: () => void;
-    const logging = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    let rejectLog!: (error: Error) => void;
-    const pending = resolveGlobCliWithAutoInstall(
-      {
-        findExecutableAsync: async () => null,
-        getInstalledRipgrepPathAsync: async () => null,
-        installLatestStableRipgrep: async () => {
-          throw new Error('installation failed');
-        },
-        logger: async (_message, _data, signal) => {
-          expect(signal?.aborted).toBe(false);
-          started();
-          return new Promise<void>((_resolve, reject) => {
-            rejectLog = reject;
-          });
-        },
-      },
-      controller.signal,
-      { allowAutoInstall: true },
-    );
-    await logging;
-    controller.abort();
-    await expect(pending).rejects.toThrow(/cancelled/i);
-    rejectLog(new Error('late logging failure'));
-    await new Promise<void>((resolve) => setImmediate(resolve));
-  });
-
-  test('shares a single auto-install across concurrent waiters', async () => {
-    let installs = 0;
-    const installLatestStableRipgrep = async () => {
-      installs += 1;
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      return '/managed/rg';
-    };
-
+posix(
+  'EACCES propagates, but absence or a failed --version permits managed fallback',
+  async () => {
+    const file = join(temp(), 'rg');
     const deps = {
-      ensureSupervisorRuntimeAsync: async () => {},
-      findExecutableAsync: async () => null,
-      getInstalledRipgrepPathAsync: async () => null,
-      installLatestStableRipgrep,
+      findExecutableAsync: async () => file,
+      getInstalledRipgrepPathAsync: async () => '/managed/rg',
     };
+    expect((await preflight(deps)).source).toBe('managed-rg');
+    executable(file, 'echo ripgrep; exit 1');
+    expect((await preflight(deps)).source).toBe('managed-rg');
+    chmodSync(file, 0o600);
+    await expect(preflight(deps)).rejects.toMatchObject({ code: 'EACCES' });
+  },
+);
 
-    const [first, second] = await Promise.all([
-      resolveGlobCliWithAutoInstall(deps, undefined, {
-        allowAutoInstall: true,
-      }),
-      resolveGlobCliWithAutoInstall(deps, undefined, {
-        allowAutoInstall: true,
-      }),
-    ]);
-
-    expect(installs).toBe(1);
-    expect(first).toEqual({
-      path: '/managed/rg',
-      backend: 'rg',
-      source: 'managed-rg',
-    });
-    expect(second).toEqual(first);
-  });
-
-  test('refuses to auto-install without explicit authorization', async () => {
-    let installs = 0;
-    const deps = {
-      findExecutableAsync: async () => null,
-      getInstalledRipgrepPathAsync: async () => null,
-      installLatestStableRipgrep: async () => {
-        installs += 1;
-        return '/managed/rg';
+test('cancels an in-flight asynchronous probe without awaiting late rejection', async () => {
+  const controller = new AbortController();
+  const started = Promise.withResolvers<AbortSignal | undefined>();
+  const probe = Promise.withResolvers<boolean>();
+  const pending = preflight(
+    {
+      ...missing,
+      findExecutableAsync: async () => '/system/rg',
+      validateExecutableAsync: (_, signal) => {
+        started.resolve(signal);
+        return probe.promise;
       },
-    };
-
-    // A system rg that vanished between preflight and execution must fail
-    // closed: no download, no cache mutation, no install.
-    await expect(resolveGlobCliWithAutoInstall(deps)).rejects.toThrow(
-      /auto-install was not authorized/,
-    );
-    expect(installs).toBe(0);
-  });
-
-  test.skipIf(!process.versions.bun || process.platform === 'win32')(
-    'a validated system rg resolves after node leaves PATH',
-    async () => {
-      const rg = process.env.BETTERGLOB_TEST_RG;
-      const node = Bun.which('node');
-      if (!rg || !node) throw new Error('needs BETTERGLOB_TEST_RG and node');
-      const bin = await mkdtemp(path.join(os.tmpdir(), 'betterglob-path-'));
-      const savedPath = process.env.PATH;
-      try {
-        fs.symlinkSync(rg, path.join(bin, 'rg'));
-        fs.symlinkSync(node, path.join(bin, 'node'));
-        process.env.PATH = bin;
-        await resolveGlobCliAsync(); // validates through the supervisor
-        fs.rmSync(path.join(bin, 'node'));
-        expect(await resolveGlobCliAsync()).toMatchObject({
-          source: 'system-rg',
-        });
-      } finally {
-        process.env.PATH = savedPath;
-        await rm(bin, { recursive: true, force: true });
-      }
     },
+    controller.signal,
   );
+  expect(await started.promise).toBe(controller.signal);
+  controller.abort();
+  await expect(pending).rejects.toThrow(
+    'Search was cancelled before execution started.',
+  );
+  probe.reject(new Error('late probe'));
 });
+
+test('reports failed validation and installation; a pending logger cannot block abort', async () => {
+  const deps = {
+    ...missing,
+    findExecutableAsync: async () => '/opt/bin/rg',
+    validateExecutableAsync: async () => false,
+    installLatestStableRipgrep: async () => {
+      throw new Error('network down');
+    },
+    logger: () => {},
+  };
+  await expect(resolve(deps, undefined, allowed)).rejects.toThrow(
+    'Checked: system rg at /opt/bin/rg failed its --version check; no valid managed rg. Auto-install error: network down',
+  );
+  const start = Promise.withResolvers<void>();
+  const log = Promise.withResolvers<void>();
+  const controller = new AbortController();
+  const pending = resolve(
+    {
+      ...deps,
+      logger: () => {
+        start.resolve();
+        return log.promise;
+      },
+    },
+    controller.signal,
+    allowed,
+  );
+  await start.promise;
+  controller.abort();
+  await expect(pending).rejects.toThrow(/cancelled/i);
+  log.reject(new Error('late logger failure'));
+});
+
+test('only explicitly authorized concurrent callers share the installation', async () => {
+  const install = mock(async () => '/managed/rg');
+  const deps = { ...missing, installLatestStableRipgrep: install };
+  await expect(resolve(deps)).rejects.toThrow(
+    'auto-install was not authorized',
+  );
+  expect(install).not.toHaveBeenCalled();
+  const run = () => resolve(deps, undefined, allowed);
+  const [first, second] = await Promise.all([run(), run()]);
+  expect(install).toHaveBeenCalledTimes(1);
+  expect(first).toEqual({
+    backend: 'rg',
+    path: '/managed/rg',
+    source: 'managed-rg',
+  });
+  expect(first).toEqual(second);
+});
+
+posix(
+  'preflight reuses the same validated system file, but disappearance cannot authorize installation',
+  async () => {
+    const dir = isolate();
+    const file = join(dir, 'rg');
+    const count = join(dir, 'probes');
+    executable(file, counter(count));
+    const candidate = await preflight();
+    expect(candidate.source).toBe('system-rg');
+    const sync = [
+      spyOn(fs, 'statSync'),
+      spyOn(fs, 'accessSync'),
+      spyOn(fs, 'readFileSync'),
+    ];
+    expect(await resolve(undefined, undefined, { candidate })).toBe(candidate);
+    for (const call of sync) {
+      expect(call).not.toHaveBeenCalled();
+      call.mockRestore();
+    }
+    renameSync(join(dir, 'node'), join(dir, 'saved-node'));
+    expect((await preflight()).source).toBe('system-rg');
+    expect(probes(count)).toBe(1);
+    unlinkSync(file);
+    await expect(
+      resolve(undefined, undefined, { candidate }),
+    ).rejects.toBeInstanceOf(SupervisorRuntimeError);
+    renameSync(join(dir, 'saved-node'), join(dir, 'node'));
+    await expect(resolve(undefined, undefined, { candidate })).rejects.toThrow(
+      'auto-install was not authorized',
+    );
+    const absent = await preflight();
+    expect(absent.source).toBe('missing-rg');
+    executable(file, counter(count));
+    expect(
+      (await resolve(undefined, undefined, { candidate: absent, ...allowed }))
+        .source,
+    ).toBe('system-rg');
+  },
+);
+
+posix(
+  'PATH precedence and ctime invalidate positive stamps even with preserved size and mtime',
+  async () => {
+    const dir = isolate();
+    const count = join(dir, 'probes');
+    const file = join(dir, 'rg');
+    const fixed = new Date('2020-01-02T03:04:05Z');
+    executable(file, counter(count));
+    utimesSync(file, fixed, fixed);
+    process.env.PATH = relative(process.cwd(), dir);
+    const candidate = await preflight();
+    expect(candidate.path).toBe(file);
+    const planted = join(isolate(), 'rg');
+    executable(planted, 'echo ripgrep');
+    process.env.PATH += `:${dir}`;
+    expect((await preflight()).path).toBe(planted);
+    process.env.PATH = dir;
+    executable(file, counter(count).replace('ripgrep', 'not-rip'));
+    utimesSync(file, fixed, fixed);
+    await expect(resolve(undefined, undefined, { candidate })).rejects.toThrow(
+      'not authorized',
+    );
+    expect((await preflight()).source).toBe('missing-rg');
+    expect(probes(count)).toBe(3);
+    const replacement = join(dir, 'new');
+    executable(replacement, counter(count));
+    utimesSync(replacement, fixed, fixed);
+    renameSync(replacement, file);
+    expect((await preflight()).source).toBe('system-rg');
+    expect(probes(count)).toBe(4);
+  },
+);
+
+posix(
+  'symlink changes during validation cannot stamp A; later stable targets can be reused',
+  async () => {
+    const dir = isolate();
+    const file = join(dir, 'rg'),
+      a = join(dir, 'a'),
+      b = join(dir, 'b'),
+      count = join(dir, 'probes');
+    executable(
+      a,
+      `${counter(count)}\nif [ ! -f '${dir}/switched' ]; then\n: > '${dir}/switched'\n/bin/ln -sf '${b}' '${file}'\nfi`,
+    );
+    executable(b, counter(count));
+    symlinkSync(a, file);
+    const unstable = await preflight();
+    expect(unstable.stamp).toBeUndefined();
+    const stable = await resolve(undefined, undefined, { candidate: unstable });
+    expect(stable.source).toBe('system-rg');
+    unlinkSync(file);
+    symlinkSync(a, file);
+    expect(
+      (await resolve(undefined, undefined, { candidate: stable })).source,
+    ).toBe('system-rg');
+    expect(probes(count)).toBe(3);
+    unlinkSync(file);
+    symlinkSync(b, file);
+    expect((await preflight()).source).toBe('system-rg');
+    expect(probes(count)).toBe(3);
+  },
+);
+
+posix(
+  'managed identity includes metadata, contents and permissions and never caches invalidity',
+  async () => {
+    const dir = isolate(),
+      cache = getRipgrepCacheDir();
+    mkdirSync(cache, { recursive: true });
+    const file = join(cache, getRipgrepBinaryName()),
+      meta = getRipgrepMetadataPath(),
+      count = join(dir, 'probes');
+    const writeMeta = (version: string) =>
+      writeFileSync(
+        meta,
+        JSON.stringify({
+          version,
+          assetName: 'rg.tar.gz',
+          archiveSha256: 'a'.repeat(64),
+          binarySha256: createHash('sha256')
+            .update(readFileSync(file))
+            .digest('hex'),
+        }),
+      );
+    executable(file, counter(count));
+    writeMeta('15.2.0');
+    const candidate = await preflight();
+    expect(candidate.source).toBe('managed-rg');
+    expect(await resolve(undefined, undefined, { candidate })).toBe(candidate);
+    expect(probes(count)).toBe(1);
+    writeMeta('15.2.1');
+    const updated = await resolve(undefined, undefined, { candidate });
+    expect(probes(count)).toBe(2);
+    executable(file, `${counter(count)}\n# changed`);
+    await expect(
+      resolve(undefined, undefined, { candidate: updated }),
+    ).rejects.toThrow('not authorized');
+    writeMeta('15.2.1');
+    expect((await preflight()).source).toBe('managed-rg');
+    chmodSync(file, 0o700);
+    expect((await preflight()).source).toBe('managed-rg');
+    expect(probes(count)).toBe(4);
+    executable(join(dir, 'rg'), 'echo ripgrep');
+    expect((await preflight()).source).toBe('system-rg');
+  },
+);
+
+posix(
+  'supervisor runtime probes are keyed by PATH and stamp; failures are not memoized',
+  async () => {
+    const dir = temp(),
+      file = join(dir, 'node'),
+      count = join(dir, 'probes');
+    const increment = `printf x >> '${count}'`;
+    process.env.PATH = dir;
+    executable(file, `${increment}\nprintf betterglob-node-supervisor`);
+    await ensureSupervisorRuntime();
+    await ensureSupervisorRuntime();
+    expect(probes(count)).toBe(1);
+    process.env.PATH += `:${env.PATH}`;
+    await ensureSupervisorRuntime();
+    expect(probes(count)).toBe(2);
+    executable(file, `${increment}\nexit 1`);
+    await expect(ensureSupervisorRuntime()).rejects.toBeInstanceOf(
+      SupervisorRuntimeError,
+    );
+    await expect(ensureSupervisorRuntime()).rejects.toBeInstanceOf(
+      SupervisorRuntimeError,
+    );
+    expect(probes(count)).toBe(4);
+  },
+);

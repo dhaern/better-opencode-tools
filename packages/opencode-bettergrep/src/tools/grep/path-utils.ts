@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { sanitizeTitle as formatTitle } from '@better-opencode/internal/host/title';
 import { MAX_LINE_LENGTH } from './constants';
 
 // Allow for CRLF collapsing two raw units into one visible unit.
@@ -80,32 +81,17 @@ export function normalizeDisplayText(value: string): string {
   return value.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 }
 
-export function sanitizeTitle(value: string, maxLength = 160): string {
-  const singleLine = escapeControlChars(
-    normalizeDisplayText(value).replace(/\s+/g, ' ').trim(),
-  );
-  if (singleLine.length <= maxLength) {
-    return singleLine;
-  }
-
-  return `${singleLine.slice(0, Math.max(1, maxLength - 3))}...`;
+export function sanitizeTitle(value: string, maxLength?: number): string {
+  return formatTitle(value, maxLength, escapeControlChars);
 }
 
 function escapeText(value: string, preserveNewlines: boolean): string {
-  let output = '';
-  for (const char of value) {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: escape C0 controls and DEL
+  return value.replace(/[\x00-\x1f\x7f]/g, (char) => {
     const code = char.charCodeAt(0);
-    if (code === 0x0a && preserveNewlines) {
-      output += char;
-    } else if (code === 0x0a || code === 0x0d || code === 0x09) {
-      output += CONTROL_ESCAPES[code];
-    } else if (code < 0x20 || code === 0x7f) {
-      output += `\\x${code.toString(16).padStart(2, '0')}`;
-    } else {
-      output += char;
-    }
-  }
-  return output;
+    if (code === 0x0a && preserveNewlines) return char;
+    return CONTROL_ESCAPES[code] ?? `\\x${code.toString(16).padStart(2, '0')}`;
+  });
 }
 
 export function escapeControlChars(value: string): string {

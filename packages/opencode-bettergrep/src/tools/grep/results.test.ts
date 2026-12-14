@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from 'bun:test';
-import { createSortedAdmission, sortFiles } from './fallback-results';
 import { createFileMatch } from './result-utils';
+import { createSortedAdmission, sortFiles } from './results';
 import type { GrepFileMatch } from './types';
 
 function mulberry32(seed: number): () => number {
@@ -40,7 +40,7 @@ function fileFor(absolutePath: string): GrepFileMatch {
   });
 }
 
-describe('tools/grep/fallback-results sorted admission', () => {
+describe('tools/grep/results sorted admission', () => {
   test('sorts non-UTF8 path identities by decoded bytes, not base64 text', () => {
     const make = (byte: number) => {
       const absolutePath = `bytes:base64:${Buffer.from([47, 114, 101, 112, 111, 47, byte]).toString('base64')}`;

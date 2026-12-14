@@ -105,6 +105,11 @@ export interface GrepSummaryData {
   stats?: Record<string, unknown>;
 }
 
+export interface RgInvocation {
+  cwd: string;
+  command: string[];
+}
+
 export interface GrepSearchResult {
   files: GrepFileMatch[];
   totalMatches: number;
@@ -119,6 +124,7 @@ export interface GrepSearchResult {
   exitCode: number;
   retryCount: number;
   command?: string[];
+  invocations?: RgInvocation[];
   cwd: string;
   stderr: string;
   warnings: string[];
@@ -126,6 +132,7 @@ export interface GrepSearchResult {
   summary?: GrepSummaryData;
   strategy?: 'direct' | 'mtime-hybrid' | 'mtime-fallback';
   discoveryCommand?: string[];
+  discoveryInvocations?: RgInvocation[];
   replayBatchCount?: number;
   replayTargetCount?: number;
   discoveredFiles?: number;
@@ -191,15 +198,17 @@ export interface RgEndEvent {
   };
 }
 
+interface RgDuration {
+  human?: string;
+  secs: number;
+  nanos: number;
+}
+
 export interface RgSummaryEvent {
   type: 'summary';
   data: {
-    elapsed_total?: {
-      human?: string;
-      secs: number;
-      nanos: number;
-    };
-    stats?: Record<string, unknown>;
+    elapsed_total?: RgDuration;
+    stats?: Record<string, unknown> & { elapsed?: RgDuration };
   };
 }
 
