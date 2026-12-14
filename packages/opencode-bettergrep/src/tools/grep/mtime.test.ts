@@ -164,7 +164,7 @@ posix(
 );
 
 posix(
-  'reports only the permanently failed retry, with global batch numbering',
+  'reports a permanently failed retry or a partially successful batch as incomplete replay',
   async () => {
     const { binary } = wrapper(
       'case "$*" in *f009.txt*f008.txt*|*f003.txt*) echo boom >&2; exit 2;; esac',
@@ -180,6 +180,20 @@ posix(
       exitCode: 2,
       stderr: 'boom',
     });
+    const root = seed(2);
+    const removed = path.join(root, 'f000.txt');
+    const { binary: racing } = wrapper(
+      `case " $* " in *" -j1 "*) rm "${removed}";; esac`,
+    );
+    const partial = await search(root, {}, racing);
+    expect(partial).toMatchObject({
+      totalMatches: 1,
+      replayBatchCount: 1,
+      truncated: true,
+      limitReached: false,
+      partialPhase: 'replay',
+    });
+    expect(partial.warnings.join(' ')).toContain(removed);
   },
 );
 
@@ -192,6 +206,7 @@ posix('a mid-batch line limit prevents another replay process', async () => {
     limitReached: true,
     truncated: true,
   });
+  expect(result.partialPhase).toBeUndefined();
   expect(calls()).toHaveLength(2);
 });
 

@@ -194,6 +194,8 @@ export async function executeMtimeMode(
       );
       return false;
     }
+    if (partial.truncated && !partial.limitReached)
+      result.partialPhase = 'replay';
     result.timedOut = partial.timedOut;
     result.cancelled = partial.cancelled;
     remaining -= countMode ? partial.totalFiles : partial.totalMatches;
