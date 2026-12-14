@@ -25,7 +25,7 @@ async function read(
   }
 }
 
-test('counts a split CRLF once and pages forward from a negative offset', async () => {
+test('counts a split CRLF once and bounds negative windows at the counted EOF', async () => {
   const file = `${'x'.repeat(FAST_PATH_MAX_BYTES - 1)}\r\nβ\r\n\nlast`;
   expect(await read(file, -3, 2)).toMatchObject({
     lines: ['β', ''],
@@ -38,6 +38,36 @@ test('counts a split CRLF once and pages forward from a negative offset', async 
   expect((await read('one\r', Number.MIN_SAFE_INTEGER, 1)).lines).toEqual([
     'one',
   ]);
+
+  const initial = Buffer.from('one\nlast');
+  const changed = (after: string) => {
+    let source = initial;
+    const handle = {
+      read: async (
+        buffer: Buffer,
+        start: number,
+        length: number,
+        position: number,
+      ) => {
+        const bytesRead = source.copy(
+          buffer,
+          start,
+          position,
+          position + length,
+        );
+        if (!bytesRead) source = Buffer.from(after);
+        return { bytesRead };
+      },
+    } as FileHandle;
+    return readTextWindow(handle, -1, 4096, { size: initial.length });
+  };
+  expect(await changed('one\nlast extended\nmore\n')).toMatchObject({
+    lines: ['last'],
+    endLine: 2,
+    totalLines: 2,
+    hasMore: false,
+  });
+  await expect(changed('one\n')).rejects.toThrow(/file changed/i);
 });
 
 test('stops after an abort during the first read', async () => {

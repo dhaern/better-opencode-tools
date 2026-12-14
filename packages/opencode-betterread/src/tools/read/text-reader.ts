@@ -40,6 +40,7 @@ export async function readTextWindow(
     ? undefined
     : lineWindow(offset, limit, outputLimits);
   let total: number | undefined;
+  let eof = Infinity;
   const buffer = Buffer.allocUnsafe(
     Math.min(CHUNK_BYTES, Math.max(size + 1, 64 * 1024)),
   );
@@ -60,19 +61,33 @@ export async function readTextWindow(
 
   for (;;) {
     signal?.throwIfAborted();
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+    const length = Math.min(buffer.length, eof - position);
+    const bytesRead =
+      length === 0
+        ? 0
+        : (await handle.read(buffer, 0, length, position)).bytesRead;
     signal?.throwIfAborted();
     if (bytesRead === 0) {
       if (lineOpen) finishLine();
       if (window) {
-        const result = window.finish(total ?? lines);
+        if (total !== undefined && lines < offset)
+          throw new Error(
+            'File changed while reading: the requested lines no longer exist',
+          );
+        const result = window.finish(lines);
         if (!countAll && !checkpoints && result.truncatedByBytes)
           result.totalLines = undefined;
         return { kind: 'text', ...result };
       }
+      // Appends can extend an unterminated last line as well as add new ones.
+      eof = position;
       total = lines;
       offset = startLineFor(offset, total);
-      window = lineWindow(offset, limit, outputLimits);
+      window = lineWindow(
+        offset,
+        Math.min(limit, total - offset + 1),
+        outputLimits,
+      );
       if (total === 0) return { kind: 'text', ...window.finish(total) };
       lines = position = 0;
       skipLF = false;
