@@ -4,12 +4,12 @@ import { symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import which from 'which';
 import { GrepAggregator } from './aggregate';
-import { executeContentLikeMode, executeFileListMode } from './direct';
+import { executeDirectMode } from './direct';
 import { executeGrepFallback } from './fallback';
-import { comparePathBytes } from './fallback-results';
 import { buildPrimarySummary, formatGrepResult } from './format';
 import { executeMtimeMode } from './mtime';
 import { normalizeGrepInput } from './normalize';
+import { comparePathBytes } from './results';
 import {
   createRepoContext,
   createTempTracker,
@@ -55,10 +55,7 @@ async function search(
     source: 'system-rg',
   } as const;
   if (sortBy === 'mtime') return executeMtimeMode(input, signal, cli);
-  if (mode === 'count') return executeFileListMode(input, signal, cli);
-  if (mode === 'files_with_matches')
-    return executeFileListMode(input, signal, cli);
-  return executeContentLikeMode(input, signal, cli);
+  return executeDirectMode(input, signal, cli);
 }
 
 // Only observable, deterministic fields. Never snapshot timings, temp paths or

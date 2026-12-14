@@ -17,6 +17,7 @@ import type {
   RgEndEvent,
   RgJsonEvent,
   RgMatchEvent,
+  RgPathPayload,
   RgSummaryEvent,
 } from './types';
 
@@ -32,13 +33,7 @@ interface InternalFileState extends GrepFileMatch {
   beforeBuffer: GrepContextLine[];
 }
 
-interface ResolvedPathInfo {
-  absolutePath: string;
-  file: string;
-  pathKey: string;
-  replayPath?: string;
-  nonUtf8Path?: boolean;
-}
+type ResolvedPathInfo = ReturnType<typeof buildPathFromBytes>;
 
 function trimLineEnd(text: string): string {
   const normalized = normalizeDisplayText(text);
@@ -67,9 +62,7 @@ export class GrepAggregator {
   private readonly pathInfoCache = new Map<string, ResolvedPathInfo>();
   private totalMatches = 0;
   private limitReached = false;
-  private acceptingMatches = true;
   private stopReady = false;
-  private drainPath?: string;
   private drainKey?: string;
   private summary?: GrepSummaryData;
 
@@ -119,17 +112,8 @@ export class GrepAggregator {
 
   private consumeMatch(event: RgMatchEvent): void {
     const pathInfo = this.resolvePathInfo(event.data.path);
-    const absolutePath = pathInfo.absolutePath;
-
-    if (!this.acceptingMatches) {
-      this.limitReached = true;
-
-      if (
-        this.drainPath &&
-        absolutePath === this.drainPath &&
-        pathInfo.pathKey === this.drainKey &&
-        this.input.afterContext > 0
-      ) {
+    if (this.limitReached) {
+      if (pathInfo.pathKey === this.drainKey) {
         this.appendDrainMatchAsAfterContext(pathInfo.pathKey, event);
         return;
       }
@@ -164,15 +148,8 @@ export class GrepAggregator {
 
     if (this.totalMatches >= this.input.maxResults) {
       this.limitReached = true;
-      this.acceptingMatches = false;
-
-      if (this.input.afterContext <= 0) {
-        this.stopReady = true;
-        return;
-      }
-
-      this.drainPath = absolutePath;
-      this.drainKey = pathInfo.pathKey;
+      if (this.input.afterContext > 0) this.drainKey = pathInfo.pathKey;
+      else this.stopReady = true;
     }
   }
 
@@ -208,16 +185,14 @@ export class GrepAggregator {
       return;
     }
 
-    const filePath = decodeRgPayload(event.data.path);
     if (
-      (!filePath && !event.data.path?.bytes) ||
+      (!event.data.path?.text && !event.data.path?.bytes) ||
       typeof event.data.line_number !== 'number'
     ) {
       return;
     }
 
     const pathInfo = this.resolvePathInfo(event.data.path);
-    const absolutePath = pathInfo.absolutePath;
     const fileState = this.getFileState(pathInfo);
     const contextLine = {
       lineNumber: event.data.line_number,
@@ -225,15 +200,10 @@ export class GrepAggregator {
     };
 
     if (this.input.beforeContext > 0) {
-      const bufferSize = Math.max(
-        this.input.beforeContext,
-        this.input.beforeContext * CONTEXT_BUFFER_MULTIPLIER,
-      );
-
       appendContextLine(
         fileState.beforeBuffer,
         contextLine,
-        bufferSize,
+        this.input.beforeContext * CONTEXT_BUFFER_MULTIPLIER,
         false,
         true,
       );
@@ -254,8 +224,6 @@ export class GrepAggregator {
       );
 
       if (
-        !this.acceptingMatches &&
-        this.drainPath === absolutePath &&
         this.drainKey === pathInfo.pathKey &&
         lastMatch.after.length >= this.input.afterContext
       ) {
@@ -265,18 +233,10 @@ export class GrepAggregator {
   }
 
   private consumeEnd(event: RgEndEvent): void {
-    if (this.acceptingMatches || !this.drainPath) {
-      return;
-    }
-
-    const pathInfo = event.data.path
-      ? this.resolvePathInfo(event.data.path)
-      : undefined;
-    const absolutePath = pathInfo?.absolutePath;
-    const pathKey = pathInfo?.pathKey;
     if (
-      !absolutePath ||
-      (absolutePath === this.drainPath && pathKey === this.drainKey)
+      this.drainKey &&
+      (!event.data.path ||
+        this.resolvePathInfo(event.data.path).pathKey === this.drainKey)
     ) {
       this.stopReady = true;
     }
@@ -299,7 +259,7 @@ export class GrepAggregator {
     if (!fileState) {
       fileState = {
         ...createFileMatch({
-          file: pathInfo.file,
+          file: pathInfo.displayPath,
           absolutePath: pathInfo.absolutePath,
           replayPath: pathInfo.replayPath,
           nonUtf8Path: pathInfo.nonUtf8Path,
@@ -313,12 +273,7 @@ export class GrepAggregator {
     return fileState;
   }
 
-  private resolvePathInfo(
-    payload:
-      | RgMatchEvent['data']['path']
-      | RgContextEvent['data']['path']
-      | RgEndEvent['data']['path'],
-  ): ResolvedPathInfo {
+  private resolvePathInfo(payload: RgPathPayload): ResolvedPathInfo {
     // Every event of a file repeats its path payload: resolve once per
     // distinct file instead of once per match and context line.
     const cacheKey =
@@ -336,14 +291,7 @@ export class GrepAggregator {
         : Buffer.from(payload?.text ?? '', 'utf8'),
       this.input.cwd,
     );
-    const resolved: ResolvedPathInfo = {
-      absolutePath: pathInfo.absolutePath,
-      file: pathInfo.displayPath,
-      pathKey: pathInfo.pathKey,
-      replayPath: pathInfo.replayPath,
-      nonUtf8Path: pathInfo.nonUtf8Path,
-    };
-    this.pathInfoCache.set(cacheKey, resolved);
-    return resolved;
+    this.pathInfoCache.set(cacheKey, pathInfo);
+    return pathInfo;
   }
 }

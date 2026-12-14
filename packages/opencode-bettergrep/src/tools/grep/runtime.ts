@@ -10,6 +10,7 @@ import {
   GREP_BINARY,
   RG_BINARY,
 } from './constants';
+import { readTextStream } from './json-stream';
 import type { GrepBackend } from './types';
 
 export { AbortWaitError, createSearchAbortError } from '../../utils/abort';
@@ -209,6 +210,47 @@ export function spawnRipgrep(
   return crossSpawn(command, { cwd, stdout: 'pipe', stderr: 'pipe', env });
 }
 
+export async function runSearchProcess<T>(
+  invocation: {
+    command: string[];
+    cwd: string;
+    timeoutMs: number;
+    env?: NodeJS.ProcessEnv;
+  },
+  signal: AbortSignal,
+  consume: (proc: GrepProcess) => Promise<T>,
+  spawn = spawnRipgrep,
+) {
+  const { command, cwd, timeoutMs, env } = invocation;
+  let proc: GrepProcess;
+  try {
+    proc = spawn(command, cwd, env);
+  } catch (spawnError) {
+    return { spawnError } as const;
+  }
+  const termination = attachTerminationHandlers(proc, timeoutMs, signal);
+  try {
+    // Observe exit immediately: spawn errors can reject before stdout finishes.
+    const exit = waitForExitAndStderr(proc, readTextStream(proc.proc.stderr));
+    let stdoutError: unknown;
+    const output = consume(proc).catch((error: unknown) => {
+      stdoutError = error;
+    });
+    const [{ exitCode, stderr, error: exitError }, parsed] = await Promise.all([
+      exit,
+      output,
+    ]);
+    return {
+      parsed,
+      status: { ...termination.state, exitCode, stderr: stderr.trim() },
+      stdoutError,
+      exitError,
+    };
+  } finally {
+    termination.cleanup();
+  }
+}
+
 export interface TerminationState {
   timedOut: boolean;
   cancelled: boolean;
@@ -298,6 +340,17 @@ export function isTransientFailure(error: unknown): boolean {
       text.includes(needle),
     ) || isTransientStderr(text)
   );
+}
+
+export function classifySpawnError(
+  error: unknown,
+  cli: { backend: GrepBackend; path: string },
+): string {
+  const friendly = createFriendlySpawnError(error, cli);
+  if (friendly) return friendly;
+  if (isTransientFailure(error))
+    throw new RetryableRipgrepError(toErrorMessage(error));
+  return toErrorMessage(error);
 }
 
 export function isTransientStderr(stderr: string): boolean {

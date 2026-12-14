@@ -1,8 +1,7 @@
 /// <reference types="bun-types" />
 import { describe, expect, jest, test } from 'bun:test';
 import { Readable } from 'node:stream';
-import { executeMode } from './direct';
-import { consumeRgJsonStream } from './json-stream';
+import { executeDirectMode } from './direct';
 import { normalizeGrepInput } from './normalize';
 import {
   attachTerminationHandlers,
@@ -238,17 +237,10 @@ describe('tools/grep/runtime process termination', () => {
       backend: 'rg' as const,
       source: 'system-rg' as const,
     };
-    const options = {
-      init: () => ({}),
-      consumeStdout: async () => {},
-      buildResult: (result: any) => result,
-      isStopped: () => false,
-    };
-    const missing = await executeMode(
+    const missing = await executeDirectMode(
       input,
       new AbortController().signal,
       cli,
-      options,
     );
     expect(missing.error).toBe(
       'rg is not available. Install ripgrep or allow the managed ripgrep installer to run.',
@@ -263,10 +255,13 @@ describe('tools/grep/runtime process termination', () => {
       kill: () => true,
     };
     await expect(
-      executeMode(input, new AbortController().signal, cli, {
-        ...options,
-        spawn: () => proc as never,
-      }),
+      executeDirectMode(
+        input,
+        new AbortController().signal,
+        cli,
+        undefined,
+        () => proc as never,
+      ),
     ).rejects.toThrow('too many files');
   });
 
@@ -280,15 +275,15 @@ describe('tools/grep/runtime process termination', () => {
       backend: 'rg' as const,
       source: 'system-rg' as const,
     };
-    const result = await executeMode(input, new AbortController().signal, cli, {
-      init: () => ({}),
-      consumeStdout: async () => {},
-      buildResult: (base) => base,
-      isStopped: () => false,
-      spawn: () => {
+    const result = await executeDirectMode(
+      input,
+      new AbortController().signal,
+      cli,
+      undefined,
+      () => {
         throw Object.assign(new Error('spawn rg ENOENT'), { code: 'ENOENT' });
       },
-    });
+    );
     expect(result.error).toBe(
       'rg is not available. Install ripgrep or allow the managed ripgrep installer to run.',
     );
@@ -310,22 +305,17 @@ describe('tools/grep/runtime process termination', () => {
       directory: process.cwd(),
       worktree: process.cwd(),
     } as never);
-    const result = await executeMode(
+    const result = await executeDirectMode(
       input,
       new AbortController().signal,
       { path: 'rg', backend: 'rg', source: 'system-rg' },
-      {
-        spawn: () =>
-          ({
-            proc: { stdout, stderr: null, exitCode: 0, signalCode: null },
-            exited: Promise.resolve(0),
-            kill: () => true,
-          }) as never,
-        init: () => ({}),
-        consumeStdout: (stream) => consumeRgJsonStream(stream, () => true),
-        buildResult: (base) => base,
-        isStopped: () => false,
-      },
+      undefined,
+      () =>
+        ({
+          proc: { stdout, stderr: null, exitCode: 0, signalCode: null },
+          exited: Promise.resolve(0),
+          kill: () => true,
+        }) as never,
     );
     expect(result.error).toContain('invalid JSON');
     expect(result.timedOut).toBe(false);

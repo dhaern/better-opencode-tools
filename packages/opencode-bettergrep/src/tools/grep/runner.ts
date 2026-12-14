@@ -1,19 +1,18 @@
 import { DEFAULT_GREP_RETRY_COUNT, RG_BINARY } from './constants';
 import { executeDirectMode } from './direct';
 import { executeGrepFallback } from './fallback';
-import { type BuiltGrepCommand, buildGrepCommand } from './fallback-command';
-import { buildDiscoveryInput, executeMtimeMode } from './mtime';
+import { buildGrepCommand } from './fallback-command';
+import { executeMtimeMode, planDiscovery } from './mtime';
 import {
   invalidateGrepCliResolverCache,
   type ResolvedGrepCli,
   resolveGrepCliWithAutoInstall,
 } from './resolver';
 import { createEmptyResult } from './result-utils';
-import { buildRgCommand } from './rg-args';
+import { planRgInvocation } from './rg-args';
 import {
   AbortWaitError,
   createGlobalAbortState,
-  createSearchAbortError,
   getRetryBackoffMs,
   RetryableRipgrepError,
   RUNNER_SEMAPHORE,
@@ -27,191 +26,97 @@ import type {
   NormalizedGrepInput,
 } from './types';
 
-function invalidateIfSpawnFailed(result: GrepSearchResult): void {
-  if (
-    result.error &&
-    /\b(?:ENOENT|EACCES)\b|not available/i.test(result.error)
-  ) {
-    invalidateGrepCliResolverCache();
-  }
-}
-
-function buildFailureMeta(
-  input: NormalizedGrepInput,
-  cli: ResolvedGrepCli,
-): Pick<GrepSearchResult, 'strategy' | 'discoveryCommand'> {
-  if (input.sortBy !== 'mtime' || cli.backend === 'grep') {
-    return { strategy: 'direct', discoveryCommand: undefined };
-  }
-
-  return {
-    strategy: 'mtime-hybrid',
-    discoveryCommand: buildRgCommand(buildDiscoveryInput(input), cli.path),
-  };
-}
-
-async function executeOnce(
-  input: NormalizedGrepInput,
-  signal: AbortSignal,
-  cli: ResolvedGrepCli,
-  command?: string[],
-  prepared?: BuiltGrepCommand,
-): Promise<GrepSearchResult> {
+function planSearch(input: NormalizedGrepInput, cli: ResolvedGrepCli) {
   if (cli.backend === 'grep') {
-    return executeGrepFallback(input, signal, cli, prepared);
+    return {
+      kind: 'grep',
+      cli,
+      invocation: buildGrepCommand(input, cli.path),
+    } as const;
   }
-
   if (input.sortBy === 'mtime') {
-    return executeMtimeMode(input, signal, cli);
+    return { kind: 'mtime', cli, ...planDiscovery(input, cli.path) } as const;
   }
-
-  return executeDirectMode(input, signal, cli, command);
-}
-
-async function resolveCliForExecution(
-  signal: AbortSignal,
-): Promise<ResolvedGrepCli> {
-  if (signal.aborted) {
-    throw createSearchAbortError();
-  }
-
-  return resolveGrepCliWithAutoInstall(undefined, signal);
+  return {
+    kind: 'direct',
+    cli,
+    invocation: planRgInvocation(input, cli.path),
+  } as const;
 }
 
 export const runRipgrep: GrepRunner = async (input, signal) => {
   const deadline = Date.now() + input.timeoutMs;
-  const globalAbort = createGlobalAbortState(signal, input.timeoutMs);
-  let previewCli: ResolvedGrepCli = {
-    path: RG_BINARY,
-    backend: 'rg',
-    source: 'missing-rg',
-  };
-  let command = input.sortBy === 'mtime' ? undefined : buildRgCommand(input);
+  const abort = createGlobalAbortState(signal, input.timeoutMs);
+  let plan: ReturnType<typeof planSearch> | undefined;
+  let attempt = 0;
+  let result: GrepSearchResult;
 
-  const createAbortedResult = (
-    attempt: number,
-    error?: string,
-  ): GrepSearchResult => ({
-    ...createEmptyResult(input, command),
-    ...buildFailureMeta(input, previewCli),
-    truncated: globalAbort.getTimedOut() || globalAbort.getCancelled(),
-    timedOut: globalAbort.getTimedOut(),
-    cancelled: globalAbort.getCancelled(),
-    retryCount: attempt,
-    ...(error ? { error } : {}),
-  });
-
-  let finalResult: GrepSearchResult;
   try {
-    finalResult = await RUNNER_SEMAPHORE.use(async () => {
-      let attempt = 0;
-      let cli: ResolvedGrepCli;
-      let prepared: BuiltGrepCommand | undefined;
-
-      try {
-        cli = await resolveCliForExecution(globalAbort.signal);
-        previewCli = cli;
-        prepared =
-          cli.backend === 'grep'
-            ? buildGrepCommand(input, cli.path)
-            : undefined;
-        command =
-          prepared?.command ??
-          (input.sortBy === 'mtime'
-            ? undefined
-            : [cli.path, ...(command ?? buildRgCommand(input)).slice(1)]);
-      } catch (error) {
-        if (error instanceof AbortWaitError || globalAbort.signal.aborted) {
-          return createAbortedResult(attempt);
-        }
-
-        return {
-          ...createAbortedResult(attempt),
-          error: toErrorMessage(error),
-        };
-      }
-
-      if (cli.backend === 'grep') {
-        const grepInput: NormalizedGrepInput = {
-          ...input,
-          timeoutMs: Math.max(1, remainingTimeout(deadline)),
-        };
-        const result = await executeOnce(
-          grepInput,
-          globalAbort.signal,
+    result = await RUNNER_SEMAPHORE.use(async () => {
+      const cli = await resolveGrepCliWithAutoInstall(undefined, abort.signal);
+      plan = planSearch(input, cli);
+      if (plan.kind === 'grep') {
+        return executeGrepFallback(
+          { ...input, timeoutMs: remainingTimeout(deadline) },
+          abort.signal,
           cli,
-          command,
-          prepared,
+          plan.invocation,
         );
-        result.retryCount = attempt;
-        return result;
       }
 
       while (true) {
         const remaining = remainingTimeout(deadline);
-        if (globalAbort.signal.aborted || remaining <= 1) {
-          if (!globalAbort.signal.aborted && remaining <= 1) {
-            globalAbort.timeout();
-          }
-          return createAbortedResult(attempt);
-        }
-
-        const scopedInput: NormalizedGrepInput = {
-          ...input,
-          timeoutMs: remaining,
-        };
-
+        if (remaining <= 1) abort.timeout();
+        abort.signal.throwIfAborted();
+        const scoped = { ...input, timeoutMs: remaining };
         try {
-          const result = await executeOnce(
-            scopedInput,
-            globalAbort.signal,
-            cli,
-            command,
-          );
-          result.retryCount = attempt;
-          return result;
+          return plan.kind === 'mtime'
+            ? await executeMtimeMode(scoped, abort.signal, cli, plan, deadline)
+            : await executeDirectMode(
+                scoped,
+                abort.signal,
+                cli,
+                plan.invocation,
+              );
         } catch (error) {
-          if (error instanceof AbortWaitError || globalAbort.signal.aborted) {
-            return createAbortedResult(attempt);
-          }
-
           if (
+            abort.signal.aborted ||
             !(error instanceof RetryableRipgrepError) ||
             attempt >= DEFAULT_GREP_RETRY_COUNT
-          ) {
-            return {
-              ...createAbortedResult(attempt),
-              error: toErrorMessage(error),
-            };
-          }
-
-          attempt += 1;
-
-          try {
-            await sleepWithSignal(
-              getRetryBackoffMs(deadline),
-              globalAbort.signal,
-            );
-          } catch {
-            return createAbortedResult(attempt);
-          }
+          )
+            throw error;
+          attempt++;
+          await sleepWithSignal(getRetryBackoffMs(deadline), abort.signal);
         }
       }
-    }, globalAbort.signal);
+    }, abort.signal);
   } catch (error) {
-    if (error instanceof AbortWaitError || globalAbort.signal.aborted) {
-      finalResult = createAbortedResult(0);
-    } else {
-      finalResult = {
-        ...createEmptyResult(input, command),
-        ...buildFailureMeta(input, previewCli),
-        backend: previewCli.backend,
-        error: toErrorMessage(error),
-      };
+    const preview =
+      plan ??
+      planSearch(input, {
+        path: RG_BINARY,
+        backend: 'rg',
+        source: 'missing-rg',
+      });
+    const discovery = preview.kind === 'mtime';
+    const { command } = preview.invocation;
+    result = {
+      ...createEmptyResult(input, discovery ? undefined : command),
+      strategy: discovery ? 'mtime-hybrid' : 'direct',
+      discoveryCommand: discovery ? command : undefined,
+      truncated: abort.signal.aborted,
+      timedOut: abort.getTimedOut(),
+      cancelled: abort.getCancelled(),
+    };
+    if (!(error instanceof AbortWaitError) && !abort.signal.aborted) {
+      result.error = toErrorMessage(error);
+      if (preview.kind === 'grep') result.backend = preview.cli.backend;
     }
   } finally {
-    globalAbort.cleanup();
+    abort.cleanup();
   }
-  invalidateIfSpawnFailed(finalResult);
-  return finalResult;
+  result.retryCount = attempt;
+  if (result.error && /\b(?:ENOENT|EACCES)\b|not available/i.test(result.error))
+    invalidateGrepCliResolverCache();
+  return result;
 };

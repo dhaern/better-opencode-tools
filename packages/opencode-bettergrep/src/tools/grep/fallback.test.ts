@@ -3,7 +3,7 @@ import { describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import * as cliProbe from './cli-probe';
-import { executeContentLikeMode } from './direct';
+import { executeDirectMode } from './direct';
 import { executeGrepFallback } from './fallback';
 import { buildGrepCommand } from './fallback-command';
 import { parseContentLine } from './fallback-content';
@@ -360,7 +360,7 @@ describe('tools/grep/fallback', () => {
         backend: 'grep',
         source: 'system-gnu-grep',
       });
-      const direct = await executeContentLikeMode(input, signal, {
+      const direct = await executeDirectMode(input, signal, {
         path: 'rg',
         backend: 'rg',
         source: 'system-rg',

@@ -1,9 +1,4 @@
 import { randomInt } from 'node:crypto';
-import {
-  admitFileBytes,
-  comparePathBytes,
-  createSortedAdmission,
-} from './fallback-results';
 import { type BinaryReadableStream, consumeBufferedBytes } from './json-stream';
 import {
   capRawLine,
@@ -13,6 +8,11 @@ import {
   tryDecodeUtf8,
 } from './path-utils';
 import { appendContextLine } from './result-utils';
+import {
+  admitFileBytes,
+  comparePathBytes,
+  createSortedAdmission,
+} from './results';
 import { type GrepProcess, killProcess } from './runtime';
 import type {
   GrepContextLine,

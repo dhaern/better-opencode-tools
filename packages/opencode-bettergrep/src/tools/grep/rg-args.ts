@@ -142,9 +142,17 @@ export function buildRgArgs(input: NormalizedGrepInput): string[] {
   return args;
 }
 
-export function buildRgCommand(
+export function planRgInvocation(
   input: NormalizedGrepInput,
   binaryPath = RG_BINARY,
-): string[] {
-  return [binaryPath, ...buildRgArgs(input)];
+) {
+  // rg anchors path globs to its cwd. Result paths stay relative to the session.
+  const directory =
+    !input.sequentialReplay &&
+    input.searchTargetKinds.length === 1 &&
+    input.searchTargetKinds[0] === 'directory';
+  return {
+    command: [binaryPath, ...buildRgArgs(input)],
+    cwd: directory ? input.searchPath : input.cwd,
+  };
 }

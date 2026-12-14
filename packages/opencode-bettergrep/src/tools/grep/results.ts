@@ -3,12 +3,7 @@ import {
   consumeNullItemsBytes,
 } from './json-stream';
 import { buildPathFromBytes } from './path-utils';
-import {
-  countOccurrences,
-  countVisibleMatches,
-  createFileMatch,
-  trimFilesToLineLimit,
-} from './result-utils';
+import { createFileMatch } from './result-utils';
 import { type GrepProcess, killProcess } from './runtime';
 import type {
   GrepFileMatch,
@@ -76,13 +71,8 @@ export function createSortedAdmission(
   const ranked: GrepFileMatch[] = [];
   const keyOf = (file: GrepFileMatch): string =>
     file.pathKey ?? file.absolutePath;
-  const outranks = (
-    candidate: GrepFileMatch,
-    current: GrepFileMatch,
-  ): boolean =>
-    Buffer.compare(getPathSortKey(candidate), getPathSortKey(current)) *
-      direction <
-    0;
+  const outranks = (candidate: GrepFileMatch, current: GrepFileMatch) =>
+    comparePathBytes(candidate, current) * direction < 0;
   const rankOf = (file: GrepFileMatch): number => {
     let low = 0;
     let high = ranked.length;
@@ -101,25 +91,16 @@ export function createSortedAdmission(
         return true;
       }
 
-      if (ranked.length < capacity) {
-        ranked.splice(rankOf(file), 0, file);
-        files.set(key, file);
-        return true;
-      }
-
-      // Normalized maxResults guarantees capacity >= 1 here.
-      const worst = ranked[ranked.length - 1] as GrepFileMatch;
-      if (!outranks(file, worst)) {
+      if (ranked.length === capacity) {
         dropped = true;
-        return false;
+        const worst = ranked[ranked.length - 1];
+        if (!outranks(file, worst)) return false;
+        ranked.pop();
+        files.delete(keyOf(worst));
+        onEvict?.(worst);
       }
-
-      ranked.pop();
       ranked.splice(rankOf(file), 0, file);
-      files.delete(keyOf(worst));
-      onEvict?.(worst);
       files.set(key, file);
-      dropped = true;
       return true;
     },
     dropped: () => dropped,
@@ -221,37 +202,10 @@ export async function collectFileEntries(
     });
   }
 
-  if (sorted && admission?.dropped()) {
-    limitReached = true;
-  }
-
   return {
     files: [...files.values()],
     skippedLines,
-    limitReached,
-  };
-}
-
-export function finishFileListMode(
-  baseResult: GrepSearchResult,
-  files: GrepFileMatch[],
-  input: NormalizedGrepInput,
-  killedForLimit: boolean,
-  extra?: { sort?: boolean; warnings?: string[] },
-): GrepSearchResult {
-  const ordered = extra?.sort ? sortFiles(files, input) : files;
-  const finalized = finalizeFiles(ordered, input);
-  const limitReached = finalized.limitReached || killedForLimit;
-  return {
-    ...baseResult,
-    ...finalized,
-    truncated:
-      baseResult.truncated ||
-      limitReached ||
-      baseResult.timedOut ||
-      baseResult.cancelled,
-    limitReached,
-    warnings: extra?.warnings ?? [],
+    limitReached: limitReached || !!admission?.dropped(),
   };
 }
 
@@ -266,47 +220,56 @@ export function sortFiles(
   // Byte-wise ordering over the raw path matches ripgrep's path sort; a
   // locale-aware compare would reorder paths like package.json vs README.md.
   const direction = input.sortOrder === 'desc' ? -1 : 1;
-  return [...files].sort(
-    (left, right) =>
-      Buffer.compare(getPathSortKey(left), getPathSortKey(right)) * direction,
-  );
+  return files.sort((left, right) => comparePathBytes(left, right) * direction);
 }
 
-export function finalizeFiles(
+export function finishResults(
+  result: GrepSearchResult,
   files: GrepFileMatch[],
-  input: Pick<NormalizedGrepInput, 'maxResults' | 'outputMode'>,
-): {
-  files: GrepFileMatch[];
-  totalMatches: number;
-  totalFiles: number;
-  limitReached: boolean;
-} {
-  if (input.outputMode === 'content') {
-    const trimmed = trimFilesToLineLimit(files, input.maxResults);
-    const limitReached = files.some((file, index) => {
-      const visible = trimmed[index];
-      return visible ? visible.matches.length < file.matches.length : true;
-    });
-
-    return {
-      files: trimmed.map((file) => ({
-        ...file,
-        // Content mode exposes retained lines, not the number of matches
-        // discarded while maintaining sorted top-K admission.
-        matchCount: file.matches.length,
-      })),
-      totalMatches: countVisibleMatches(trimmed),
-      totalFiles: trimmed.length,
-      limitReached,
-    };
+  maxResults: number,
+  limitReached: boolean,
+): GrepSearchResult {
+  let totalMatches = 0;
+  let visible: GrepFileMatch[];
+  if (result.outputMode === 'content') {
+    visible = [];
+    for (const file of files) {
+      const remaining = maxResults - totalMatches;
+      if (remaining <= 0) break;
+      const matches = file.matches;
+      if (matches.length > remaining) {
+        limitReached = true;
+        visible.push({
+          ...file,
+          matchCount: remaining,
+          matches: matches.slice(0, remaining),
+        });
+        totalMatches += remaining;
+        break;
+      }
+      // Sorted GNU admission may have displaced some of the original hits.
+      visible.push(
+        file.matchCount === matches.length
+          ? file
+          : { ...file, matchCount: matches.length },
+      );
+      totalMatches += matches.length;
+    }
+  } else {
+    visible = files.length > maxResults ? files.slice(0, maxResults) : files;
+    totalMatches =
+      result.outputMode === 'count'
+        ? visible.reduce((sum, file) => sum + file.matchCount, 0)
+        : visible.length;
   }
-
-  const trimmed = files.slice(0, input.maxResults);
+  limitReached ||= visible.length < files.length;
   return {
-    files: trimmed,
-    totalMatches:
-      input.outputMode === 'count' ? countOccurrences(trimmed) : trimmed.length,
-    totalFiles: trimmed.length,
-    limitReached: trimmed.length < files.length,
+    ...result,
+    files: visible,
+    totalMatches,
+    totalFiles: visible.length,
+    truncated:
+      result.truncated || limitReached || result.timedOut || result.cancelled,
+    limitReached,
   };
 }

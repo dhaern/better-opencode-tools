@@ -13,7 +13,7 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import which from 'which';
-import { executeFileListMode } from './direct';
+import { executeDirectMode } from './direct';
 import { normalizeGrepInput } from './normalize';
 import { runRipgrep } from './runner';
 import { createGlobalAbortState, setAbortKind } from './runtime';
@@ -576,7 +576,7 @@ describe('tools/grep/runner', () => {
     setAbortKind(controller.signal, 'timeout');
     controller.abort();
 
-    const result = await executeFileListMode(normalized, controller.signal, {
+    const result = await executeDirectMode(normalized, controller.signal, {
       path: 'rg',
       backend: 'rg',
       source: 'system-rg',
