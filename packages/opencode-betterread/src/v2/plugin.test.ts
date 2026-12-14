@@ -5,7 +5,7 @@ import { testHost } from '@better-opencode/internal/test/host';
 import { z } from 'zod';
 import plugin from '../index';
 
-const { temp, registered } = testHost(plugin);
+const { temp, registered, externalProject } = testHost(plugin);
 
 test('registers one direct tool with described JSON schema and defaults', async () => {
   const { tool, jsonSchema, parse, toolCtx, asks } = await registered(temp());
@@ -93,11 +93,7 @@ test('uses v2 external saves and lexical read resources', async () => {
   const dir = path.join(project, 'work');
   mkdirSync(dir);
   writeFileSync(path.join(project, 'sibling.txt'), 'inside');
-  const external = temp();
-  mkdirSync(path.join(external, '.git'));
-  mkdirSync(path.join(external, 'nested'));
-  const target = path.join(external, 'nested', 'sample.txt');
-  writeFileSync(target, 'outside');
+  const { external, nested, target } = externalProject();
   const { tool, asks, toolCtx } = await registered(dir, { project });
   await tool.execute({ path: '../sibling.txt' }, toolCtx);
   expect(asks.find((ask) => ask.action === 'read')).toMatchObject({
@@ -108,7 +104,7 @@ test('uses v2 external saves and lexical read resources', async () => {
   await tool.execute({ path: target }, toolCtx);
   expect(asks.find((ask) => ask.action === 'external_directory')).toMatchObject(
     {
-      resources: [path.join(external, 'nested', '*').replaceAll('\\', '/')],
+      resources: [path.join(nested, '*').replaceAll('\\', '/')],
       save: [path.join(external, '*').replaceAll('\\', '/')],
     },
   );

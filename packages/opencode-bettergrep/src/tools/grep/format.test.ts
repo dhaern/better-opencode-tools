@@ -6,20 +6,17 @@ import { GrepAggregator } from './aggregate';
 import { executeDirectMode } from './direct';
 import { executeGrepFallback } from './fallback';
 import { formatGrepResult } from './format';
-import { normalizeGrepInput } from './normalize';
 import { createEmptyResult, createFileMatch } from './result-utils';
 import {
   buildResult,
-  createRepoContext,
   createTempTracker,
   hasGnuGrep,
+  inputFor,
 } from './test-helpers';
-import type { GrepSearchResult, GrepToolInput } from './types';
+import type { GrepSearchResult } from './types';
 
 const temps = createTempTracker();
 const cwd = process.cwd();
-const inputFor = (args: Partial<GrepToolInput> = {}) =>
-  normalizeGrepInput({ pattern: 'needle', ...args }, createRepoContext(cwd));
 
 test('escapes before cutting, preserves surrogate pairs and shows the first distant UTF-8 hit', async () => {
   const dir = temps.createDir();
@@ -35,10 +32,7 @@ test('escapes before cutting, preserves surrogate pairs and shows the first dist
       `${'🦊é\t'.repeat(2500)}hit-1${'x'.repeat(5000)}hit-2\n`,
     ].join('\n'),
   );
-  const input = normalizeGrepInput(
-    { pattern: 'needle|hit-[0-9]', path: file },
-    createRepoContext(dir),
-  );
+  const input = inputFor(dir, { pattern: 'needle|hit-[0-9]', path: file });
   const signal = new AbortController().signal;
   const results = [
     await executeDirectMode(input, signal, {
@@ -69,7 +63,7 @@ test('escapes before cutting, preserves surrogate pairs and shows the first dist
 });
 
 test('rg normalizes multiline CRLF before the visible cut', () => {
-  const input = inputFor();
+  const input = inputFor(cwd);
   const agg = new GrepAggregator(input);
   agg.consume({
     type: 'match',
@@ -92,7 +86,7 @@ test('rg normalizes multiline CRLF before the visible cut', () => {
 });
 
 test('partial content keeps its body and escapes headers and diagnostics', () => {
-  const input = inputFor({
+  const input = inputFor(cwd, {
     pattern: 'create\nTool\t\x1b',
     include: 'weird\x07*.ts',
     max_results: 1,
@@ -121,7 +115,7 @@ test('partial content keeps its body and escapes headers and diagnostics', () =>
 });
 
 test('file summaries and Windows separators survive escaping', () => {
-  const input = inputFor({ output_mode: 'files_with_matches' });
+  const input = inputFor(cwd, { output_mode: 'files_with_matches' });
   const file = 'C:\\repo\\odd\nname\r\t\x1b.ts';
   const output = formatGrepResult(input, {
     ...createEmptyResult(input),
@@ -136,7 +130,7 @@ test('file summaries and Windows separators survive escaping', () => {
 });
 
 test('count preserves file order and displays the supplied absolute and relative paths', () => {
-  const input = inputFor({ output_mode: 'count' });
+  const input = inputFor(cwd, { output_mode: 'count' });
   const absolute = path.join(cwd, 'z-last.ts');
   const files = [absolute, 'src/example.ts'].map((file, index) => ({
     ...createFileMatch({ file, absolutePath: path.resolve(cwd, file) }),
@@ -155,7 +149,7 @@ test('count preserves file order and displays the supplied absolute and relative
 
 test('empty, stopped and incomplete searches parse as zero, not failures', () => {
   const empty = (overrides: Partial<GrepSearchResult>, message: string) => {
-    const input = inputFor({ output_mode: overrides.outputMode });
+    const input = inputFor(cwd, { output_mode: overrides.outputMode });
     const output = formatGrepResult(input, {
       ...createEmptyResult(input),
       ...overrides,
@@ -195,7 +189,7 @@ test('empty, stopped and incomplete searches parse as zero, not failures', () =>
     { partialPhase: 'mtime-sort', discoveredFiles: 3 },
     'mtime sorting could not produce visible results',
   );
-  const input = inputFor();
+  const input = inputFor(cwd);
   const failure = formatGrepResult(input, {
     ...createEmptyResult(input),
     error: 'boom',

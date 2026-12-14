@@ -1,4 +1,3 @@
-/// <reference types="bun-types" />
 import { expect, test } from 'bun:test';
 import { Readable } from 'node:stream';
 import {

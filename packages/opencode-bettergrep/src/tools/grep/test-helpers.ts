@@ -1,15 +1,14 @@
-/// <reference types="bun-types" />
 import { mock, test } from 'bun:test';
 import { type ChildProcess, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
+import { createRepoContext } from '@better-opencode/internal/test/host';
+import { normalizeGrepInput } from './normalize';
+import { createEmptyResult } from './result-utils';
 import type { GrepProcess } from './runtime';
-import type { GrepSearchResult } from './types';
+import type { GrepSearchResult, GrepToolInput } from './types';
 
-export {
-  createExecutionContext,
-  createRepoContext,
-} from '@better-opencode/internal/test/host';
+export { createExecutionContext } from '@better-opencode/internal/test/host';
 export { createTempTracker } from '@better-opencode/internal/test/workspace';
 
 const grepVersion = spawnSync('grep', ['--version'], {
@@ -40,12 +39,34 @@ export function stubProcess() {
   return { proc, stdout, stderr, exit, kill };
 }
 
+export function inputFor(
+  root: string,
+  args: Partial<GrepToolInput> = {},
+  worktree = root,
+) {
+  return normalizeGrepInput(
+    { pattern: 'needle', ...args },
+    createRepoContext(root, worktree),
+  );
+}
+
 export function buildResult(directory: string): GrepSearchResult {
+  const input = inputFor(directory, { pattern: 'createTool' });
+  const src = path.join(directory, 'src');
   return {
+    ...createEmptyResult(input, [
+      'rg',
+      '--json',
+      '--regexp',
+      input.pattern,
+      src,
+    ]),
+    totalMatches: 1,
+    totalFiles: 1,
     files: [
       {
         file: 'src/example.ts',
-        absolutePath: path.join(directory, 'src', 'example.ts'),
+        absolutePath: path.join(src, 'example.ts'),
         matchCount: 1,
         matches: [
           {
@@ -58,35 +79,10 @@ export function buildResult(directory: string): GrepSearchResult {
                 text: "import { createTool } from './tool';",
               },
             ],
-            after: [
-              {
-                lineNumber: 3,
-                text: 'export { target };',
-              },
-            ],
+            after: [{ lineNumber: 3, text: 'export { target };' }],
           },
         ],
       },
     ],
-    totalMatches: 1,
-    totalFiles: 1,
-    outputMode: 'content',
-    matchKind: 'match',
-    truncated: false,
-    limitReached: false,
-    timedOut: false,
-    cancelled: false,
-    exitCode: 0,
-    retryCount: 0,
-    command: [
-      'rg',
-      '--json',
-      '--regexp',
-      'createTool',
-      path.join(directory, 'src'),
-    ],
-    cwd: directory,
-    stderr: '',
-    warnings: [],
   };
 }

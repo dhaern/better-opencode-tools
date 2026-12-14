@@ -1,5 +1,3 @@
-/// <reference types="bun-types" />
-
 import { describe, expect, spyOn, test } from 'bun:test';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -211,7 +209,7 @@ describe('tools/glob/downloader', () => {
 
   test('removes only install directories older than 24 hours under the lock', async () => {
     const { dir, binary, metadata } = setupCache();
-    const input = stage(binary, metadata, 'staged-rg');
+    const input = stage(binary, metadata);
     const stale = path.join(dir, `.install-${Date.now()}-abc123`);
     const fresh = path.join(dir, '.install-1000000000000-def456');
     const unrelated = path.join(dir, '.install-unrelated');
@@ -360,7 +358,7 @@ describe('tools/glob/downloader', () => {
 
   test('observes compromise during acquisition and releases a late lock', async () => {
     const { binary, metadata } = setupCache();
-    const input = stage(binary, metadata, 'staged-rg');
+    const input = stage(binary, metadata);
     const acquiring = deferred();
     const acquired = deferred();
     const released = deferred();
@@ -433,20 +431,15 @@ describe('tools/glob/downloader', () => {
   test('does not rename a staged binary after metadata write aborts', async () => {
     const { binary, metadata } = setupCache();
     const input = stage(binary, metadata);
-    const started = deferred(),
-      finish = deferred();
-    input.writeMetadata = async (file, contents) => {
-      started.resolve();
-      await finish.promise;
-      writeFileSync(file, contents);
-    };
     const controller = new AbortController();
-    const pending = publishStagedBinary(input, controller.signal);
-    await started.promise;
-    controller.abort();
-    finish.resolve();
-
-    await expect(pending).rejects.toThrow(/aborted|abort/i);
+    input.writeMetadata = (file, contents) => {
+      const writing = writeFile(file, contents);
+      controller.abort();
+      return writing;
+    };
+    await expect(publishStagedBinary(input, controller.signal)).rejects.toThrow(
+      /aborted|abort/i,
+    );
     expect(existsSync(binary)).toBe(false);
     expect(existsSync(metadata)).toBe(false);
     expect(existsSync(input.staged)).toBe(true);

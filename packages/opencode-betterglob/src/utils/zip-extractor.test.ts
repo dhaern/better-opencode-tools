@@ -1,15 +1,15 @@
-/// <reference types="bun-types" />
-
 import { expect, spyOn, test } from 'bun:test';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { createTempTracker } from '@better-opencode/internal/test/workspace';
 import * as processOutput from './process-output';
 import {
   commandSucceeds,
   extractZip,
   getZipExtractionSupportErrorAsync,
 } from './zip-extractor';
+
+const { createDir } = createTempTracker();
 
 test.skipIf(process.platform !== 'win32')(
   'uses System32 tar for the probe and extraction',
@@ -63,7 +63,7 @@ test('rejects pre-aborted probes and extraction before spawning', async () => {
 (process.platform === 'win32' ? test.skip : test)(
   'probes unzip asynchronously using its supported version option',
   async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), 'betterglob-unzip-'));
+    const dir = createDir('betterglob-unzip');
     const previous = process.env.PATH;
     await writeFile(path.join(dir, 'unzip'), '#!/bin/sh\n[ "$1" = "-v" ]\n', {
       mode: 0o755,
@@ -74,7 +74,6 @@ test('rejects pre-aborted probes and extraction before spawning', async () => {
     } finally {
       if (previous === undefined) delete process.env.PATH;
       else process.env.PATH = previous;
-      await rm(dir, { recursive: true, force: true });
     }
   },
 );

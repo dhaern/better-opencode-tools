@@ -1,4 +1,3 @@
-/// <reference types="bun-types" />
 import { afterEach, expect, jest, spyOn, test } from 'bun:test';
 import * as childProcess from 'node:child_process';
 import { once } from 'node:events';

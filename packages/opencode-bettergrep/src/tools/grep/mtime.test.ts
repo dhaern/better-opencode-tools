@@ -3,10 +3,9 @@ import { readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import which from 'which';
 import { executeMtimeMode, sortFilesByMtime } from './mtime';
-import { normalizeGrepInput } from './normalize';
 import { createFileMatch } from './result-utils';
 import { setAbortKind } from './runtime';
-import { createRepoContext, createTempTracker } from './test-helpers';
+import { createTempTracker, inputFor } from './test-helpers';
 import type { GrepToolInput } from './types';
 
 const temps = createTempTracker();
@@ -30,10 +29,11 @@ function search(
   binary = rg,
   signal = new AbortController().signal,
 ) {
-  const input = normalizeGrepInput(
-    { pattern: 'needle', sort_by: 'mtime', fixed_strings: true, ...args },
-    createRepoContext(root),
-  );
+  const input = inputFor(root, {
+    sort_by: 'mtime',
+    fixed_strings: true,
+    ...args,
+  });
   return executeMtimeMode(input, signal, {
     path: binary,
     backend: 'rg',

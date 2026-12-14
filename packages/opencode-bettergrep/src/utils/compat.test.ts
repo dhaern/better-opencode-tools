@@ -1,4 +1,3 @@
-/// <reference types="bun-types" />
 import { describe, expect, jest, test } from 'bun:test';
 import { stubProcess } from '../tools/grep/test-helpers';
 import { crossSpawn, waitForProcessOutputWithAbortGrace } from './compat';

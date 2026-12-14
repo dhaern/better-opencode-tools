@@ -14,23 +14,17 @@ import { executeGrepFallback } from './fallback';
 import { buildGrepCommand } from './fallback-command';
 import { parseContentLine } from './fallback-content';
 import { translatePatternToEre } from './fallback-ere';
-import { normalizeGrepInput } from './normalize';
 import {
-  createRepoContext,
   createTempTracker,
   testGnuGrep as gnu,
   hasGnuGrep,
+  inputFor,
 } from './test-helpers';
 import type { GrepToolInput } from './types';
 
 const temps = createTempTracker();
 const posix = process.platform === 'win32' ? test.skip : test;
 const posixGnu = process.platform === 'win32' || !hasGnuGrep ? test.skip : test;
-const inputFor = (root: string, options: Partial<GrepToolInput> = {}) =>
-  normalizeGrepInput(
-    { pattern: 'needle', ...options },
-    createRepoContext(root),
-  );
 
 function search(
   root: string,

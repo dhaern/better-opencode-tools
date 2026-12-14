@@ -4,7 +4,7 @@ import path from 'node:path';
 import { testHost } from '@better-opencode/internal/test/host';
 import plugin from '../index';
 
-const { temp, registered } = testHost(plugin);
+const { temp, registered, externalProject } = testHost(plugin);
 
 test('registers one direct tool with described JSON schema and defaults', async () => {
   const { tool, jsonSchema, parse } = await registered(temp());
@@ -98,17 +98,10 @@ test('asks once across roots and includes an explicit file despite path filters'
 });
 
 test('saves external directory permission at its project root', async () => {
-  const dir = temp();
-  const external = temp();
-  mkdirSync(path.join(external, '.git'));
-  const parentDir = path.join(external, 'nested');
-  mkdirSync(parentDir);
-  const paths = [
-    path.join(parentDir, 'sample.txt'),
-    path.join(parentDir, 'second.txt'),
-  ];
-  for (const file of paths) writeFileSync(file, 'needle\n');
-  const { tool, asks, toolCtx } = await registered(dir);
+  const { external, nested: parentDir, target } = externalProject();
+  const paths = [target, path.join(parentDir, 'second.txt')];
+  writeFileSync(paths[1], 'needle\n');
+  const { tool, asks, toolCtx } = await registered(temp());
   await tool.execute({ pattern: 'needle', paths }, toolCtx);
   expect(asks.map((ask) => ask.action)).toEqual(['external_directory', 'grep']);
   expect(asks[0]).toMatchObject({

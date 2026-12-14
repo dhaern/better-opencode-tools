@@ -12,15 +12,10 @@ import {
 import path from 'node:path';
 import which from 'which';
 import { executeDirectMode } from './direct';
-import { normalizeGrepInput } from './normalize';
 import { runRipgrep } from './runner';
 import * as runtime from './runtime';
 import { createGlobalAbortState, setAbortKind } from './runtime';
-import {
-  createRepoContext,
-  createTempTracker,
-  hasGnuGrep,
-} from './test-helpers';
+import { createTempTracker, hasGnuGrep, inputFor } from './test-helpers';
 import type { GrepToolInput } from './types';
 
 const posix = process.platform === 'win32' ? test.skip : test;
@@ -33,11 +28,10 @@ function run(
   options: Partial<GrepToolInput> = {},
   signal = new AbortController().signal,
 ) {
-  const input = normalizeGrepInput(
-    { pattern: 'createTool', ...options },
-    createRepoContext(root),
+  return runRipgrep(
+    inputFor(root, { pattern: 'createTool', ...options }),
+    signal,
   );
-  return runRipgrep(input, signal);
 }
 
 async function withBin(dir: string, search: () => Promise<void>) {
@@ -160,14 +154,15 @@ test('paths are reusable from a nested session without changing file identity', 
   const dir = path.join(root, 'src');
   const sibling = path.join(root, 'outside.ts');
   writeFileSync(sibling, 'createTool\n');
-  const input = normalizeGrepInput(
+  const input = inputFor(
+    dir,
     {
       pattern: 'createTool',
       paths: ['.', sibling],
       include: '**/*',
       sort_by: 'path',
     },
-    createRepoContext(dir, root),
+    root,
   );
   const result = await runRipgrep(input, new AbortController().signal);
   expect(result.command?.slice(-2)).toEqual([dir, sibling]);
@@ -366,10 +361,10 @@ test('pre-abort preserves the first cause and mtime discovery metadata', async (
   expect(result.discoveryCommand?.at(-1)).toBe(path.join(root, 'src'));
   expect(result.discoveryInvocations ?? []).toEqual([]);
   expect(result.command).toBeUndefined();
-  const input = normalizeGrepInput(
-    { pattern: 'x', output_mode: 'files_with_matches' },
-    createRepoContext(root),
-  );
+  const input = inputFor(root, {
+    pattern: 'x',
+    output_mode: 'files_with_matches',
+  });
   expect(
     await executeDirectMode(input, timeout.signal, {
       path: rg,

@@ -1,4 +1,6 @@
 import { expect, mock } from 'bun:test';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import type { Plugin } from '@opencode/plugin';
 import type {
   Info,
@@ -38,6 +40,16 @@ type HostOptions = {
 
 export function testHost(plugin: Plugin.Plugin) {
   const { createDir: temp } = createTempTracker();
+
+  function externalProject(marker = '.git') {
+    const external = temp();
+    const nested = path.join(external, 'nested');
+    const target = path.join(nested, 'sample.txt');
+    mkdirSync(path.join(external, marker));
+    mkdirSync(nested);
+    writeFileSync(target, 'needle\n');
+    return { external, nested, target };
+  }
 
   async function registered(
     directory: string,
@@ -95,5 +107,5 @@ export function testHost(plugin: Plugin.Plugin) {
     return { tool, jsonSchema, parse, asks, progress, toolCtx };
   }
 
-  return { temp, registered };
+  return { temp, registered, externalProject };
 }

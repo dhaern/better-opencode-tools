@@ -1,10 +1,9 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { testHost } from '@better-opencode/internal/test/host';
 import plugin from '../index';
 
-const { temp, registered } = testHost(plugin);
+const { temp, registered, externalProject } = testHost(plugin);
 
 test('exports both entrypoints and registers the glob schema and defaults', async () => {
   expect(plugin.id).toBe('opencode-betterglob');
@@ -19,11 +18,7 @@ test('exports both entrypoints and registers the glob schema and defaults', asyn
 });
 
 test('asks for the glob and external project and returns the count', async () => {
-  const external = temp();
-  mkdirSync(path.join(external, '.hg'));
-  const nested = path.join(external, 'nested');
-  mkdirSync(nested);
-  writeFileSync(path.join(nested, 'sample.txt'), 'needle\n');
+  const { external, nested } = externalProject('.hg');
   const { tool, asks, toolCtx } = await registered(temp());
   const result = await tool.execute(
     { pattern: '*.txt', path: nested },

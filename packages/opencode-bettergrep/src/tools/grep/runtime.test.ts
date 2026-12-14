@@ -1,6 +1,5 @@
 import { afterEach, expect, jest, test } from 'bun:test';
 import { executeDirectMode } from './direct';
-import { normalizeGrepInput } from './normalize';
 import {
   attachTerminationHandlers,
   createFriendlySpawnError,
@@ -9,7 +8,7 @@ import {
   type spawnRipgrep,
   waitForExitAndStderr,
 } from './runtime';
-import { createRepoContext, stubProcess } from './test-helpers';
+import { inputFor, stubProcess } from './test-helpers';
 
 afterEach(() => jest.useRealTimers());
 
@@ -71,10 +70,7 @@ const cli = {
   source: 'system-rg',
 } as const;
 function direct(spawn?: typeof spawnRipgrep) {
-  const input = normalizeGrepInput(
-    { pattern: 'needle' },
-    createRepoContext(process.cwd()),
-  );
+  const input = inputFor(process.cwd());
   return executeDirectMode(input, new AbortController().signal, cli, { spawn });
 }
 

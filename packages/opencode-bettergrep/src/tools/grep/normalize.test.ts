@@ -1,9 +1,8 @@
 import { expect, test } from 'bun:test';
 import { symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { normalizeGrepInput } from './normalize';
 import { planRgSearch } from './rg-args';
-import { createRepoContext, createTempTracker } from './test-helpers';
+import { createTempTracker, inputFor } from './test-helpers';
 import type { GrepToolInput, NormalizedGrepInput } from './types';
 
 const temps = createTempTracker();
@@ -13,18 +12,12 @@ function buildRgArgs(input: NormalizedGrepInput) {
   return invocation.command;
 }
 const normalize = (args: Partial<GrepToolInput>, root = temps.createRepo()) =>
-  normalizeGrepInput(
-    { pattern: 'createTool', ...args },
-    createRepoContext(root),
-  );
+  inputFor(root, { pattern: 'createTool', ...args });
 
 test('relative targets use the session directory, not the worktree', () => {
   const repo = temps.createRepo();
   const directory = path.dirname(repo);
-  const input = normalizeGrepInput(
-    { pattern: 'needle', path: path.basename(repo) },
-    createRepoContext(directory, repo),
-  );
+  const input = inputFor(directory, { path: path.basename(repo) }, repo);
   expect(input).toMatchObject({
     searchPath: repo,
     resolvedPath: repo,
@@ -34,10 +27,7 @@ test('relative targets use the session directory, not the worktree', () => {
 
 test('nonexistent worktrees retain their resolved absolute path', () => {
   const root = temps.createRepo();
-  const input = normalizeGrepInput(
-    { pattern: 'needle' },
-    createRepoContext(root, 'missing'),
-  );
+  const input = inputFor(root, {}, 'missing');
   expect(input.worktree).toBe(path.join(root, 'missing'));
 });
 

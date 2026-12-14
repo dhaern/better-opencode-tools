@@ -1,4 +1,3 @@
-/// <reference types="bun-types" />
 import { createTempTracker as track } from '@better-opencode/internal/test/workspace';
 
 export {
