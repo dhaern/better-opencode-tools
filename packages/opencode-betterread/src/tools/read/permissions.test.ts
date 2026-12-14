@@ -23,16 +23,19 @@ function request(worktree: string) {
 }
 
 test('permits literal punctuation and Unicode but fails closed on wildcards', async () => {
-  const { ctx, ask } = request('/repo');
+  const root = process.platform === 'win32' ? 'C:/repo' : '/repo';
+  const { ctx, ask } = request(root);
   const literal = '@scope/[id]/{a}+(auth)/café,文件;ok';
-  await ask(`/repo/${literal}`);
+  await ask(`${root}/${literal}`);
   expect(ctx.ask.mock.calls[0][0]).toMatchObject({
     patterns: [literal],
     always: [literal],
   });
-  expect(permissionGlob(`/repo/${literal}`)).toBe(`/repo/${literal}/*`);
-  await expect(ask('/repo/a*.txt')).rejects.toThrow(/wildcard metacharacters/);
-  expect(() => permissionGlob('/repo/a?')).toThrow(/wildcard metacharacters/);
+  expect(permissionGlob(`${root}/${literal}`)).toBe(`${root}/${literal}/*`);
+  await expect(ask(`${root}/a*.txt`)).rejects.toThrow(
+    /wildcard metacharacters/,
+  );
+  expect(() => permissionGlob(`${root}/a?`)).toThrow(/wildcard metacharacters/);
   if (process.platform !== 'win32') {
     await expect(ask('/repo/a\\b')).rejects.toThrow(/wildcard metacharacters/);
     expect(() => permissionGlob('/repo/a\\b')).toThrow(
