@@ -1,5 +1,6 @@
 import { adaptTool, json } from '@better-opencode/internal/host/adapter';
 import type { Plugin } from '@opencode/plugin';
+import type { Info } from '@opencode/plugin/promise/tool';
 import type { PluginInput } from '@opencode-ai/plugin';
 import { READ_DESCRIPTION } from '../tools/read/constants';
 import { hostOutputLimits } from '../tools/read/limits';
@@ -13,6 +14,53 @@ function virtual(input: unknown) {
     typeof input.path === 'string' &&
     input.path.startsWith('skill://')
   );
+}
+
+async function validateSkill(schema: Info['input'], value: unknown) {
+  if ('~standard' in schema) {
+    const standard = schema['~standard'];
+    if (
+      standard &&
+      typeof standard === 'object' &&
+      'validate' in standard &&
+      typeof standard.validate === 'function'
+    )
+      return standard.validate(value);
+  }
+  if (typeof schema !== 'function') return;
+
+  // Only the native reader's plain Struct can use make instead of decoding.
+  const { ast } = schema;
+  if (
+    'fields' in schema &&
+    ast._tag === 'Objects' &&
+    !ast.encoding &&
+    !ast.indexSignatures.length &&
+    ast.propertySignatures.length === 3 &&
+    ast.propertySignatures.every(({ name, type }) => {
+      if (type.encoding || type.context?.constructorDefault) return false;
+      if (name === 'path')
+        return type._tag === 'String' && !type.context?.isOptional;
+      return (
+        (name === 'offset' || name === 'limit') &&
+        type._tag === 'Number' &&
+        type.context?.isOptional
+      );
+    })
+  ) {
+    // The embedded host's Effect runtime owns its optional-field sentinel.
+    try {
+      return { value: schema.make(value, { parseOptions: { errors: 'all' } }) };
+    } catch (error) {
+      const { SchemaIssue } = await import('effect');
+      if (error instanceof Error && SchemaIssue.isIssue(error.cause))
+        return SchemaIssue.makeFormatterStandardSchemaV1()(error.cause);
+      throw error;
+    }
+  }
+  const { Schema } = await import('effect');
+  if (Schema.isSchema(schema))
+    return Schema.toStandardSchemaV1(schema)['~standard'].validate(value);
 }
 
 export const setup: Plugin.Plugin['setup'] = async (ctx) => {
@@ -50,27 +98,11 @@ export const setup: Plugin.Plugin['setup'] = async (ctx) => {
         '~standard': {
           ...local,
           async validate(value: unknown) {
-            if (!virtual(value)) return local.validate(value);
             // Keep omitted arguments absent: the native reader has its own page defaults.
-            const schema = previous.input;
-            if ('~standard' in schema) {
-              const standard = schema['~standard'];
-              if (
-                standard &&
-                typeof standard === 'object' &&
-                'validate' in standard &&
-                typeof standard.validate === 'function'
-              )
-                return standard.validate(value);
-            }
-            if (typeof schema === 'function') {
-              const { Schema } = await import('effect');
-              if (Schema.isSchema(schema))
-                return Schema.toStandardSchemaV1(schema)['~standard'].validate(
-                  value,
-                );
-            }
-            return local.validate(value);
+            const result = virtual(value)
+              ? await validateSkill(previous.input, value)
+              : undefined;
+            return result ?? local.validate(value);
           },
         },
       },
