@@ -205,13 +205,17 @@ test('rejects file and directory substitutions during the permission prompt', as
   );
 });
 
-test('checks cancellation before asking and evaluates permission Effects', async () => {
-  const { tool, ctx } = setup();
+test('checks cancellation before asking, preserves denials and evaluates permission Effects', async () => {
+  const { tool, ctx, read } = setup();
   const args = { filePath: 'src/example.ts' };
   await expect(
     tool.execute(args, { ...ctx, abort: AbortSignal.abort() }),
   ).rejects.toThrow();
   expect(ctx.ask).not.toHaveBeenCalled();
+  const denied = new Error('permission denied');
+  ctx.ask.mockRejectedValue(denied);
+  await expect(read(args.filePath)).rejects.toBe(denied);
+  await expect(read(createDir())).rejects.toBe(denied);
   let calls = 0;
   const ask = () =>
     Effect.sync(() => {
