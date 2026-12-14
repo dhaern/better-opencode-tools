@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./host/*": "./src/host/*.ts"
+    "./host/*": "./src/host/*.ts",
+    "./test/*": "./test/*.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

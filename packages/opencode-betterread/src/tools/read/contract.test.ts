@@ -7,13 +7,13 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createExecutionContext } from '@better-opencode/internal/test/host';
 import * as publicModule from '../../index';
 import { MAX_OUTPUT_BYTES, MAX_OUTPUT_CHARS } from './constants';
 import { formatDirectoryResult, readDirectory } from './directory-reader';
 import { executeRead } from './engine';
 import { buildDirectoryMetadata, renderTextResult } from './formatter';
 import { createOutputBudget } from './limits';
-import { createExecutionContext } from './test-helpers';
 import { createReadTool } from './tool';
 
 const root = mkdtempSync(path.join(tmpdir(), 'betterread-contract-'));

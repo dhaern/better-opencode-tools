@@ -1,65 +1,17 @@
-import { afterEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { expect, test } from 'bun:test';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { testHost } from '@better-opencode/internal/test/host';
 import plugin from '../index';
 
-const dirs: string[] = [];
-afterEach(() => {
-  for (const dir of dirs.splice(0))
-    rmSync(dir, { recursive: true, force: true });
-});
-
-function temp() {
-  const dir = mkdtempSync(path.join(tmpdir(), 'bettergrep-v2-'));
-  dirs.push(dir);
-  return dir;
-}
-
-async function registered(directory: string, reject?: Error) {
-  const asks: any[] = [];
-  const progress: any[] = [];
-  let registeredTool: any;
-  let transforms = 0;
-  await (plugin as any).setup({
-    location: { directory, project: { directory } },
-    options: {},
-    permission: {
-      assert: async (input: any) => {
-        asks.push(input);
-        if (reject) throw reject;
-      },
-    },
-    tool: {
-      transform: async (fn: any) => {
-        transforms++;
-        fn({
-          add: (tool: any) => {
-            registeredTool = tool;
-          },
-        });
-      },
-    },
-  });
-  const toolCtx = {
-    sessionID: 'session',
-    agent: 'agent',
-    messageID: 'message',
-    id: 'call',
-    signal: new AbortController().signal,
-    progress: async (value: any) => {
-      progress.push(value);
-    },
-  };
-  return { tool: registeredTool, asks, progress, toolCtx, transforms };
-}
+const { temp, registered } = testHost(plugin);
 
 test('registers one direct tool with described JSON schema and defaults', async () => {
   const { tool, transforms } = await registered(temp());
   expect(transforms).toBe(1);
   expect(tool.name).toBe('grep');
   expect(tool.options).toEqual({ codemode: false });
-  const schema = tool.input['~standard'];
+  const schema = (tool.input as any)['~standard'];
   expect(
     schema.jsonSchema.input({ target: 'draft-2020-12' }).properties.pattern
       .description,
@@ -77,7 +29,7 @@ test('accepts and clamps symmetric context above 50', async () => {
   const dir = temp();
   writeFileSync(path.join(dir, 'sample.txt'), 'needle\n');
   const { tool, toolCtx } = await registered(dir);
-  const input = await tool.input['~standard'].validate({
+  const input = await (tool.input as any)['~standard'].validate({
     pattern: 'needle',
     context: 85,
   });
@@ -89,37 +41,43 @@ test('accepts and clamps symmetric context above 50', async () => {
     before_context: 50,
     after_context: 50,
   });
-  expect(result.metadata.command).toEqual(expect.arrayContaining(['-C', '50']));
+  expect(result.metadata?.command).toEqual(
+    expect.arrayContaining(['-C', '50']),
+  );
 });
 
 test('accepts and clamps before context above 50', async () => {
   const dir = temp();
   writeFileSync(path.join(dir, 'sample.txt'), 'needle\n');
   const { tool, toolCtx } = await registered(dir);
-  const input = await tool.input['~standard'].validate({
+  const input = await (tool.input as any)['~standard'].validate({
     pattern: 'needle',
     before_context: 85,
   });
   expect(input.issues).toBeUndefined();
   expect(input.value.before_context).toBe(85);
   const result = await tool.execute(input.value, toolCtx);
-  expect(result.metadata.before_context).toBe(50);
-  expect(result.metadata.command).toEqual(expect.arrayContaining(['-B', '50']));
+  expect(result.metadata?.before_context).toBe(50);
+  expect(result.metadata?.command).toEqual(
+    expect.arrayContaining(['-B', '50']),
+  );
 });
 
 test('accepts and clamps after context above 50', async () => {
   const dir = temp();
   writeFileSync(path.join(dir, 'sample.txt'), 'needle\n');
   const { tool, toolCtx } = await registered(dir);
-  const input = await tool.input['~standard'].validate({
+  const input = await (tool.input as any)['~standard'].validate({
     pattern: 'needle',
     after_context: 85,
   });
   expect(input.issues).toBeUndefined();
   expect(input.value.after_context).toBe(85);
   const result = await tool.execute(input.value, toolCtx);
-  expect(result.metadata.after_context).toBe(50);
-  expect(result.metadata.command).toEqual(expect.arrayContaining(['-A', '50']));
+  expect(result.metadata?.after_context).toBe(50);
+  expect(result.metadata?.command).toEqual(
+    expect.arrayContaining(['-A', '50']),
+  );
 });
 
 test('returns JSON-only metadata and grep summary without output or truncated', async () => {
@@ -187,7 +145,7 @@ test('saves external directory permission at its project root', async () => {
 
 test('preserves the exact permission rejection', async () => {
   const error = new Error('declined');
-  const { tool, toolCtx } = await registered(temp(), error);
+  const { tool, toolCtx } = await registered(temp(), { reject: error });
   expect(
     await tool
       .execute({ pattern: 'needle' }, toolCtx)

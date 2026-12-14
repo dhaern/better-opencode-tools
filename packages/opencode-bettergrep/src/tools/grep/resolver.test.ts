@@ -1,11 +1,12 @@
 /// <reference types="bun-types" />
-import { describe, expect, jest, mock, test } from 'bun:test';
+import { afterEach, describe, expect, jest, mock, test } from 'bun:test';
 import { readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { probeExecutable } from './cli-probe';
 import {
   invalidateGrepCliResolverCache,
+  resetGrepCliResolverForTests,
   resolveGrepCli,
   resolveGrepCliWithAutoInstall,
 } from './resolver';
@@ -15,7 +16,8 @@ import { createTempTracker } from './test-helpers';
 const posix = process.platform === 'win32' ? test.skip : test;
 
 describe('tools/grep/resolver', () => {
-  const temps = createTempTracker({ resetResolver: true });
+  const temps = createTempTracker();
+  afterEach(resetGrepCliResolverForTests);
 
   posix(
     'memo reuses a valid probe per deps, then invalidates on stat, PATH, and deps changes',

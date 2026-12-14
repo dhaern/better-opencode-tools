@@ -1,11 +1,17 @@
 /// <reference types="bun-types" />
-import { afterEach, mock, test } from 'bun:test';
+import { test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { resetGrepCliResolverForTests } from './resolver';
 import type { GrepSearchResult } from './types';
+
+export {
+  createExecutionContext,
+  createRepoContext,
+} from '@better-opencode/internal/test/host';
+export {
+  createTempDir,
+  createTempTracker,
+} from '@better-opencode/internal/test/workspace';
 
 const grepVersion = spawnSync('grep', ['--version'], {
   encoding: 'utf8',
@@ -14,90 +20,6 @@ const grepVersion = spawnSync('grep', ['--version'], {
 export const hasGnuGrep =
   grepVersion.status === 0 && /GNU grep/.test(grepVersion.stdout);
 export const testGnuGrep = hasGnuGrep ? test : test.skip;
-
-function createTempPath(prefix: string): string {
-  return path.join(
-    os.tmpdir(),
-    `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-  );
-}
-
-export function createTempDir(prefix = 'opencode-bettergrep'): string {
-  const dir = createTempPath(prefix);
-  mkdirSync(dir, { recursive: true });
-  return dir;
-}
-
-export function createTempRepo(): string {
-  const dir = createTempDir('opencode-bettergrep');
-  mkdirSync(path.join(dir, 'src'), { recursive: true });
-  writeFileSync(
-    path.join(dir, 'src', 'example.ts'),
-    [
-      "import { createTool } from './tool';",
-      'const target = createTool();',
-      'export { target };',
-      '',
-    ].join('\n'),
-  );
-  return dir;
-}
-
-export function createTempTracker(options: { resetResolver?: boolean } = {}) {
-  const tempDirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of tempDirs.splice(0)) {
-      rmSync(dir, { recursive: true, force: true });
-    }
-
-    if (options.resetResolver) {
-      resetGrepCliResolverForTests();
-    }
-
-    mock.restore();
-  });
-
-  return {
-    add<T extends string>(dir: T): T {
-      tempDirs.push(dir);
-      return dir;
-    },
-    createDir(prefix?: string): string {
-      const dir = createTempDir(prefix);
-      tempDirs.push(dir);
-      return dir;
-    },
-    createRepo(): string {
-      const dir = createTempRepo();
-      tempDirs.push(dir);
-      return dir;
-    },
-  };
-}
-
-export function createRepoContext(directory: string, worktree = directory) {
-  return {
-    directory,
-    worktree,
-  } as const;
-}
-
-export function createExecutionContext(
-  directory: string,
-  worktree = directory,
-) {
-  return {
-    ask: mock(async () => undefined),
-    metadata: mock(() => undefined),
-    abort: new AbortController().signal,
-    directory,
-    worktree,
-    sessionID: 'session-1',
-    messageID: 'message-1',
-    agent: 'explorer',
-  } as const;
-}
 
 export function createTextStream(chunks: string[]): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();

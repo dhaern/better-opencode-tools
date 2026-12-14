@@ -1,63 +1,15 @@
-import { afterEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { expect, test } from 'bun:test';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { testHost } from '@better-opencode/internal/test/host';
 import plugin from '../index';
 
-const dirs: string[] = [];
-afterEach(() => {
-  for (const dir of dirs.splice(0))
-    rmSync(dir, { recursive: true, force: true });
-});
-
-function temp() {
-  const dir = mkdtempSync(path.join(tmpdir(), 'betterglob-v2-'));
-  dirs.push(dir);
-  return dir;
-}
-
-async function registered(directory: string, reject?: Error) {
-  const asks: any[] = [];
-  const progress: any[] = [];
-  let registeredTool: any;
-  let transforms = 0;
-  await (plugin as any).setup({
-    location: { directory, project: { id: 'project', directory } },
-    options: {},
-    permission: {
-      assert: async (input: any) => {
-        asks.push(input);
-        if (reject) throw reject;
-      },
-    },
-    tool: {
-      transform: async (fn: any) => {
-        transforms++;
-        fn({
-          add: (tool: any) => {
-            registeredTool = tool;
-          },
-        });
-      },
-    },
-  });
-  const toolCtx = {
-    sessionID: 'session',
-    agent: 'agent',
-    messageID: 'message',
-    id: 'call',
-    signal: new AbortController().signal,
-    progress: async (value: any) => {
-      progress.push(value);
-    },
-  };
-  return { tool: registeredTool, asks, progress, toolCtx, transforms };
-}
+const { temp, registered } = testHost(plugin);
 
 test('exports both host entrypoints', () => {
   expect(plugin.id).toBe('opencode-betterglob');
   expect(typeof plugin.server).toBe('function');
-  expect(typeof (plugin as any).setup).toBe('function');
+  expect(typeof plugin.setup).toBe('function');
 });
 
 test('registers one direct tool with described JSON schema and defaults', async () => {
@@ -65,7 +17,7 @@ test('registers one direct tool with described JSON schema and defaults', async 
   expect(transforms).toBe(1);
   expect(tool.name).toBe('glob');
   expect(tool.options).toEqual({ codemode: false });
-  const schema = tool.input['~standard'];
+  const schema = (tool.input as any)['~standard'];
   expect(
     schema.jsonSchema.input({ target: 'draft-2020-12' }).properties.pattern
       .description,
@@ -138,7 +90,7 @@ test('saves external directory permission at its project root', async () => {
 
 test('preserves the exact permission rejection', async () => {
   const error = new Error('declined');
-  const { tool, toolCtx } = await registered(temp(), error);
+  const { tool, toolCtx } = await registered(temp(), { reject: error });
   expect(
     await tool
       .execute({ pattern: '*.txt' }, toolCtx)

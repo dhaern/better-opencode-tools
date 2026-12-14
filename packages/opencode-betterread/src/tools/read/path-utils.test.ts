@@ -1,9 +1,9 @@
 /// <reference types="bun-types" />
 import { describe, expect, test } from 'bun:test';
-import { writeFileSync } from 'node:fs';
+import { symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { createTempTracker } from '@better-opencode/internal/test/workspace';
 import { listSimilarPaths, resolveAccessPath } from './path-utils';
-import { createTempTracker } from './test-helpers';
 
 describe('tools/read/path-utils', () => {
   const temps = createTempTracker();
@@ -11,7 +11,7 @@ describe('tools/read/path-utils', () => {
   test('fails closed when realpath reports a non-missing error', async () => {
     const directory = temps.createDir('opencode-betterread-loop');
     const loopPath = path.join(directory, 'loop');
-    temps.createSymlink(loopPath, loopPath);
+    symlinkSync(loopPath, loopPath);
 
     let caught: unknown;
     try {

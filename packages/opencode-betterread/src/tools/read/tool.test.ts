@@ -1,10 +1,11 @@
 /// <reference types="bun-types" />
 import { describe, expect, mock, test } from 'bun:test';
-import { writeFileSync } from 'node:fs';
+import { symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { createExecutionContext } from '@better-opencode/internal/test/host';
+import { createTempTracker } from '@better-opencode/internal/test/workspace';
 import { Effect } from 'effect';
 import { escapeStructuredSingleLineValue } from './formatter';
-import { createExecutionContext, createTempTracker } from './test-helpers';
 import { createReadTool } from './tool';
 
 describe('tools/read/tool', () => {
@@ -155,7 +156,7 @@ describe('tools/read/tool', () => {
     const outsideFile = path.join(outside, 'secret.txt');
     writeFileSync(outsideFile, 'secret\n');
     const linked = path.join(worktree, 'linked.txt');
-    temps.createSymlink(outsideFile, linked);
+    symlinkSync(outsideFile, linked);
     const read = createReadTool({
       directory: worktree,
       worktree,
@@ -200,7 +201,7 @@ describe('tools/read/tool', () => {
     const outside = temps.createDir('opencode-betterread-symlink-dir');
     writeFileSync(path.join(outside, 'secret.txt'), 'secret\n');
     const linkedDir = path.join(worktree, 'linked-dir');
-    temps.createSymlink(outside, linkedDir);
+    symlinkSync(outside, linkedDir);
     const missing = path.join(linkedDir, 'secrett.txt');
     const read = createReadTool({
       directory: worktree,
