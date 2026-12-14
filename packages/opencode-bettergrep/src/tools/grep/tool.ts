@@ -2,6 +2,7 @@ import {
   emitMetadataSafely,
   resolveOpenCodeEffect,
 } from '@better-opencode/internal/host/effects';
+import { createPathExpander } from '@better-opencode/internal/host/paths';
 import {
   type PluginInput,
   type ToolDefinition,
@@ -179,8 +180,9 @@ export function createGrepTool(
         normalized = normalizeGrepInput(rawArgs, ctx, pluginCtx);
         stage = 'permission';
 
-        const directory = ctx.directory ?? pluginCtx.directory;
-        const worktree = ctx.worktree ?? pluginCtx.worktree;
+        const expand = createPathExpander(ctx);
+        const directory = expand(ctx.directory ?? pluginCtx.directory);
+        const worktree = expand(ctx.worktree ?? pluginCtx.worktree);
 
         const externalSymlinks = normalized.followSymlinks
           ? await collectExternalSymlinkDestinations(

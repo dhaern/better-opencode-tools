@@ -1,5 +1,9 @@
 import { resolveOpenCodeEffect } from '@better-opencode/internal/host/effects';
 import {
+  containsPath,
+  createPathExpander,
+} from '@better-opencode/internal/host/paths';
+import {
   type PluginInput,
   type ToolDefinition,
   tool,
@@ -73,12 +77,19 @@ export function createGlobTool(
         const clock = new AutoClock(scope.timeoutMs, ctx.abort);
         const { signal } = clock;
 
-        const preflight = {
-          directory: scope.cwd,
-          worktree: scope.worktreeRoot,
-          searchPath: scope.resolvedPath,
-        };
         try {
+          // Only trusted roots may be expanded before external_directory.
+          const expand = createPathExpander(ctx);
+          const directory = expand(scope.cwd);
+          const trusted = (root: string, expanded: string) =>
+            root !== expanded && containsPath(root, scope.resolvedPath)
+              ? root
+              : expanded;
+          const preflight = {
+            directory: trusted(scope.cwd, directory),
+            worktree: trusted(scope.worktreeRoot, expand(scope.worktreeRoot)),
+            searchPath: scope.resolvedPath,
+          };
           await clock.permission(() => askExternalDirectory(ctx, preflight));
 
           stage = 'normalize';
@@ -94,7 +105,7 @@ export function createGlobTool(
           ) {
             await clock.permission(() =>
               askExternalDirectory(ctx, {
-                directory: normalizedInput.cwd,
+                directory,
                 worktree: normalizedInput.worktree,
                 searchPath: normalizedInput.searchPath,
               }),

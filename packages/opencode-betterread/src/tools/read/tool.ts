@@ -1,3 +1,4 @@
+import { createPathExpander } from '@better-opencode/internal/host/paths';
 import {
   type PluginInput,
   type ToolDefinition,
@@ -60,11 +61,6 @@ export function createReadTool(pluginCtx: ReadToolContext): ToolDefinition {
           'skill:// is unavailable without a native virtual skill reader',
         );
       const directory = ctx.directory ?? pluginCtx.directory;
-      const permissionCtx = {
-        ask: ctx.ask,
-        directory,
-        worktree: ctx.worktree ?? pluginCtx.worktree,
-      };
       const inspection = await inspectReadTarget({
         args: args as unknown as ReadArgs,
         directory,
@@ -75,9 +71,15 @@ export function createReadTool(pluginCtx: ReadToolContext): ToolDefinition {
         accessPath,
         realPath,
       } = inspection;
+      const expand = createPathExpander(ctx);
+      const permissionCtx = {
+        ask: ctx.ask,
+        directory: expand(directory),
+        worktree: expand(ctx.worktree ?? pluginCtx.worktree),
+      };
       const externalTarget = selectExternalPermissionTarget({
         ctx: permissionCtx,
-        resolvedPath,
+        resolvedPath: expand(resolvedPath),
         accessPath,
       });
       if (externalTarget) {

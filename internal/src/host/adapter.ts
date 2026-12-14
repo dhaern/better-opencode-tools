@@ -3,7 +3,12 @@ import path from 'node:path';
 import type { Plugin } from '@opencode/plugin';
 import type { Info } from '@opencode/plugin/promise/tool';
 import { type ToolDefinition, tool } from '@opencode-ai/plugin';
-import { containsPath, permissionRelative, slash } from './paths';
+import {
+  containsPath,
+  createPathExpander,
+  type PermissionContext,
+  slash,
+} from './paths';
 
 type Options = {
   args?: ToolDefinition['args'];
@@ -65,7 +70,9 @@ export function adaptTool(
     },
     options: { codemode: false },
     async execute(input, toolCtx) {
-      const result = await legacy.execute(options.input?.(input) ?? input, {
+      const expand = createPathExpander();
+      const execution = {
+        expandPermissionPath: expand,
         sessionID: toolCtx.sessionID,
         messageID: toolCtx.messageID,
         agent: toolCtx.agent,
@@ -89,19 +96,22 @@ export function adaptTool(
               ),
             );
           } else if (name === 'read' && ask.permission === 'read') {
-            const resource = (absolute: string) => {
+            const session = expand(directory);
+            const project = expand(worktree);
+            const resource = (base: string, absolute: string) => {
               const internal =
-                containsPath(directory, absolute) ||
-                (worktree !== path.parse(worktree).root &&
-                  containsPath(worktree, absolute));
+                containsPath(base, absolute) ||
+                (project !== path.parse(project).root &&
+                  containsPath(project, absolute));
               return slash(
-                internal
-                  ? permissionRelative(directory, absolute) || '.'
-                  : absolute,
+                internal ? path.relative(base, absolute) || '.' : absolute,
               );
             };
-            const lexical = resource(String(ask.metadata.resolved_path));
-            const real = resource(String(ask.metadata.access_path));
+            const lexical = resource(
+              session,
+              expand(String(ask.metadata.resolved_path)),
+            );
+            const real = resource(session, String(ask.metadata.access_path));
             resources = lexical === real ? [lexical] : [lexical, real];
             save = ['*'];
           }
@@ -119,7 +129,11 @@ export function adaptTool(
             },
           });
         },
-      });
+      } satisfies PermissionContext;
+      const result = await legacy.execute(
+        options.input?.(input) ?? input,
+        execution,
+      );
       const output = typeof result === 'string' ? result : result.output;
       const metadata = typeof result === 'string' ? {} : { ...result.metadata };
       delete metadata.truncated;
