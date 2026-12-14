@@ -124,6 +124,11 @@ export async function executeRead(input: {
   if (inspection.kind === 'directory') {
     signal?.throwIfAborted();
     assertSameTarget(inspection, await stat(readPath), (s) => s.isDirectory());
+    if (args.offset < 0) {
+      throw new Error(
+        `A negative offset only works for files, and ${escapeStructuredSingleLineValue(resolvedPath)} is a directory`,
+      );
+    }
     const directory = await readDirectory(
       readPath,
       args.offset,

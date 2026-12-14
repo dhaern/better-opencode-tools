@@ -6,6 +6,7 @@ import {
   lineWindow,
   type ReadOutputLimits,
   splitLogicalLines,
+  startLineFor,
 } from './limits';
 import { readTextWindow } from './text-reader';
 import type { NotebookReadResult } from './types';
@@ -67,8 +68,9 @@ export async function readNotebook(
         size,
       );
       const lines = notebookLines(raw.toString('utf8'));
-      const window = lineWindow(offset, limit, outputLimits);
-      for (let i = offset - 1; i < lines.length && !window.full; i++)
+      const startLine = startLineFor(offset, lines.length);
+      const window = lineWindow(startLine, limit, outputLimits);
+      for (let i = startLine - 1; i < lines.length && !window.full; i++)
         window.add(lines[i]);
       return {
         kind: 'notebook',

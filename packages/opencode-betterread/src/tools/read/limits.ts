@@ -48,14 +48,19 @@ export function normalizeReadArgs(input: ReadArgs): NormalizedReadArgs {
   const filePath = (input as { filePath?: unknown }).filePath;
   return {
     filePath: typeof filePath === 'string' ? filePath : '',
-    offset: clampInteger(
-      input.offset,
-      DEFAULT_OFFSET,
-      1,
-      Number.MAX_SAFE_INTEGER,
-    ),
+    offset:
+      clampInteger(
+        input.offset,
+        DEFAULT_OFFSET,
+        Number.MIN_SAFE_INTEGER,
+        Number.MAX_SAFE_INTEGER,
+      ) || DEFAULT_OFFSET,
     limit: clampInteger(input.limit, DEFAULT_READ_LIMIT, 1, MAX_READ_LIMIT),
   };
+}
+
+export function startLineFor(offset: number, total: number) {
+  return offset < 0 ? Math.max(1, total + 1 + offset) : offset;
 }
 
 export function getDirectoryLimit(limit: number | undefined): number {

@@ -30,9 +30,10 @@ export const readArgsSchema: Record<string, unknown> = {
   offset: z
     .number()
     .int()
-    .min(1)
     .default(DEFAULT_OFFSET)
-    .describe('The line number to start reading from (1-indexed).'),
+    .describe(
+      'First line or directory entry (1-based). Negative offsets count from the end of a file, e.g. -1 reads the last line.',
+    ),
   limit: z
     .number()
     .int()

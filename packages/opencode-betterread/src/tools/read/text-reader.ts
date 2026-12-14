@@ -4,6 +4,7 @@ import {
   LEGACY_OUTPUT_LIMITS,
   lineWindow,
   type ReadOutputLimits,
+  startLineFor,
 } from './limits';
 import type { TextReadResult } from './types';
 
@@ -32,7 +33,13 @@ export async function readTextWindow(
   signal?.throwIfAborted();
   const { size, countAll = false } = options;
   const outputLimits = options.outputLimits ?? LEGACY_OUTPUT_LIMITS;
-  const window = lineWindow(offset, limit, outputLimits);
+  // Negative offsets count first. Index just the first separator per block,
+  // keyed by the number of lines before it, not by the requested tail size.
+  const checkpoints = offset < 0 ? new Map<number, number>() : undefined;
+  let window = checkpoints
+    ? undefined
+    : lineWindow(offset, limit, outputLimits);
+  let total: number | undefined;
   const buffer = Buffer.allocUnsafe(
     Math.min(CHUNK_BYTES, Math.max(size + 1, 64 * 1024)),
   );
@@ -46,7 +53,7 @@ export async function readTextWindow(
   const finishLine = (): void => {
     lines += 1;
     lineOpen = false;
-    if (lines < offset || window.full) return;
+    if (!window || lines < offset || window.full) return;
     window.add(prefix.toString('utf8', 0, partBytes));
     partBytes = 0;
   };
@@ -55,19 +62,40 @@ export async function readTextWindow(
     signal?.throwIfAborted();
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
     signal?.throwIfAborted();
-    if (bytesRead === 0) break;
-    position += bytesRead;
+    if (bytesRead === 0) {
+      if (lineOpen) finishLine();
+      if (window) {
+        const result = window.finish(total ?? lines);
+        if (!countAll && !checkpoints && result.truncatedByBytes)
+          result.totalLines = undefined;
+        return { kind: 'text', ...result };
+      }
+      total = lines;
+      offset = startLineFor(offset, total);
+      window = lineWindow(offset, limit, outputLimits);
+      if (total === 0) return { kind: 'text', ...window.finish(total) };
+      lines = position = 0;
+      skipLF = false;
+      // Seek to the block containing the separator just before the window.
+      for (const [before, byte] of checkpoints ?? []) {
+        if (before >= offset - 1) break;
+        lines = before;
+        position = byte;
+      }
+      continue;
+    }
     const chunk = buffer.subarray(0, bytesRead);
     let index = skipLF && chunk[0] === LF ? 1 : 0;
     skipLF = false;
+    const before = lines;
     // Next known break positions; each is searched at most once per chunk
     // position, so LF-only or CR-only input stays linear.
     let nextLF = -2;
     let nextCR = -2;
     while (index < chunk.length) {
       // Any byte at a line start after the window closed proves more input.
-      if (!countAll && lines >= offset && window.full) {
-        return { kind: 'text', ...window.finish() };
+      if (!countAll && window && lines >= offset && window.full) {
+        return { kind: 'text', ...window.finish(total) };
       }
       if (nextLF !== -1 && nextLF < index) nextLF = chunk.indexOf(LF, index);
       if (nextCR !== -1 && nextCR < index) nextCR = chunk.indexOf(CR, index);
@@ -78,23 +106,36 @@ export async function readTextWindow(
             ? nextLF
             : Math.min(nextLF, nextCR);
       const end = brk === -1 ? chunk.length : brk;
-      if (lines + 1 >= offset && !window.full && partBytes < MAX_LINE_BYTES) {
+      if (
+        window &&
+        lines + 1 >= offset &&
+        !window.full &&
+        partBytes < MAX_LINE_BYTES
+      ) {
         partBytes += chunk.copy(prefix, partBytes, index, end);
       }
       if (brk === -1) {
         lineOpen = true;
         break;
       }
+      if (!window && lines === before) checkpoints?.set(lines, position + brk);
       finishLine();
+      if (total !== undefined && window?.full)
+        return { kind: 'text', ...window.finish(total) };
       index = brk + 1;
       if (chunk[brk] === CR) {
         if (index === chunk.length) skipLF = true;
         else if (chunk[index] === LF) index += 1;
       }
     }
+    position += bytesRead;
+    // A giant line needs only its bounded prefix and its terminating block.
+    if (checkpoints && window && partBytes === MAX_LINE_BYTES) {
+      if (lines + 1 === total) {
+        finishLine();
+        return { kind: 'text', ...window.finish(total) };
+      }
+      position = Math.max(position, checkpoints.get(lines) ?? position);
+    }
   }
-  if (lineOpen) finishLine();
-  const result = window.finish(lines);
-  if (!countAll && result.truncatedByBytes) result.totalLines = undefined;
-  return { kind: 'text', ...result };
 }

@@ -72,6 +72,24 @@ async function readWindow(
 }
 
 describe('readTextWindow', () => {
+  test('counts a split CRLF once and pages forward from a negative offset', async () => {
+    const file = await createTempFile(
+      `${'x'.repeat(FAST_PATH_MAX_BYTES - 1)}\r\nβ\r\n\nlast`,
+    );
+    const page = await readWindowFromFile(file, -3, 2);
+    expect(page).toMatchObject({
+      lines: ['β', ''],
+      startLine: 2,
+      endLine: 3,
+      totalLines: 4,
+      hasMore: true,
+    });
+    expect((await readWindowFromFile(file, -1, 1)).lines).toEqual(['last']);
+    expect(
+      (await readWindow('one\r', Number.MIN_SAFE_INTEGER, 1)).lines,
+    ).toEqual(['one']);
+  });
+
   test('stops reading immediately when aborted during the first read', async () => {
     const controller = new AbortController();
     let reads = 0;

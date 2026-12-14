@@ -20,7 +20,7 @@ describe('normalizeReadArgs', () => {
       }),
     ).toEqual({
       filePath: 'foo',
-      offset: 1,
+      offset: -4,
       limit: 4096,
     });
   });

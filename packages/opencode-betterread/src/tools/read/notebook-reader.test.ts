@@ -103,6 +103,12 @@ describe('readNotebook', () => {
     );
     expect(result.totalLines).toBe(7);
     expect(result.truncatedByBytes).toBe(false);
+    expect(await readSampleNotebook(filePath, -2, 1)).toMatchObject({
+      lines: ['# Cell 2 (markdown)'],
+      startLine: 6,
+      totalLines: 7,
+      hasMore: true,
+    });
   });
 
   test('caps parsed notebook output to the shared byte and character budget', async () => {
@@ -183,6 +189,12 @@ describe('readNotebook', () => {
     expect(result.lines[0]).toContain('{not valid json}');
     expect(result.totalLines).toBeUndefined();
     expect(result.hasMore).toBe(true);
+    expect(await readSampleNotebook(filePath, -1, 1)).toMatchObject({
+      startLine: 2,
+      totalLines: 2,
+      mode: 'raw-fallback',
+      truncatedByLineLength: true,
+    });
   });
 
   test('falls back to raw text when a small notebook cannot be parsed as JSON', async () => {

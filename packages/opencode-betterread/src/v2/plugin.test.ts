@@ -105,13 +105,26 @@ test('preserves the exact permission rejection', async () => {
   ).toBe(error);
 });
 
-test('maps path to the reader filePath', async () => {
+test('maps path and signed offsets to the reader and rejects negative directory offsets', async () => {
   const dir = temp();
-  writeFileSync(path.join(dir, 'sample.txt'), 'hello');
+  writeFileSync(path.join(dir, 'sample.txt'), 'one\nhello\nthree\n');
   const { tool, asks, toolCtx } = await registered(dir);
-  const result = await tool.execute({ path: 'sample.txt' }, toolCtx);
-  expect(result.content).toContain('hello');
+  const { value } = await (tool.input as any)['~standard'].validate({
+    path: 'sample.txt',
+    offset: -2,
+    limit: 1,
+  });
+  const result = await tool.execute(value, toolCtx);
+  expect(result.content).toContain('2: hello');
+  expect(result.content).toContain('Use offset=3');
   expect(asks[0].metadata?.filePath).toBe('sample.txt');
+  expect(asks[0].metadata?.offset).toBe(-2);
+  expect(
+    (await tool.execute({ path: 'sample.txt', offset: 0 }, toolCtx)).content,
+  ).toContain('1: one');
+  await expect(
+    tool.execute({ path: '.', offset: -1 }, toolCtx),
+  ).rejects.toThrow('A negative offset only works for files');
 });
 
 test('applies plugin output limits', async () => {
