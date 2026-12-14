@@ -138,7 +138,7 @@ describe('grep observable result characterization', () => {
       '',
       `      4: needle${'d'.repeat(1993)}\\...`,
       '',
-      `      5: needle${'f'.repeat(1993)}\ud83e...`,
+      `      5: needle${'f'.repeat(1993)}...`,
     ].join('\n');
     for (const backend of hasGnuGrep
       ? (['rg', 'grep'] as const)
@@ -151,6 +151,34 @@ describe('grep observable result characterization', () => {
           ? `${expected}\n\n---\nGNU grep fallback does not apply ripgrep ignore rules (gitignore or otherwise); results may include ignored files.`
           : expected,
       );
+    }
+  });
+
+  test('shows the first hit beyond a long UTF-8 prefix in both backends', async () => {
+    const root = temps.createRepo();
+    const file = path.join(root, 'src', 'long.txt');
+    writeFileSync(
+      file,
+      `${'🦊é\t'.repeat(2500)}hit-1${'x'.repeat(5000)}hit-2\n`,
+    );
+    const args = { path: file, pattern: 'hit-[0-9]', fixed_strings: false };
+    const input = normalizeGrepInput(args, createRepoContext(root));
+    for (const backend of hasGnuGrep
+      ? (['rg', 'grep'] as const)
+      : (['rg'] as const)) {
+      const result = await search(
+        root,
+        backend,
+        'content',
+        'none',
+        0,
+        500,
+        args,
+      );
+      const output = formatGrepResult(input, result);
+      expect(output).toContain('é\\thit-1');
+      expect(output).not.toContain('hit-2');
+      expect(output).not.toContain('\\x1b');
     }
   });
 

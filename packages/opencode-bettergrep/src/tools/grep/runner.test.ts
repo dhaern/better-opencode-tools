@@ -226,6 +226,29 @@ describe('tools/grep/runner', () => {
       path.join('src', 'ignored.ts'),
       path.join('src', 'notes.md'),
     ]);
+    expect(await search({ path: 'src', include: '/example.ts' })).toEqual([
+      path.join('src', 'example.ts'),
+    ]);
+    expect(
+      await search({ path: 'src', exclude_globs: ['/example.ts'] }),
+    ).toEqual([path.join('src', 'notes.md')]);
+  });
+
+  test('paths are reusable from a nested session without changing file identity', async () => {
+    const repo = temps.createRepo();
+    const directory = path.join(repo, 'src');
+    const sibling = path.join(repo, 'outside.ts');
+    writeFileSync(sibling, 'createTool\n');
+    const input = normalizeGrepInput(
+      { pattern: 'createTool', paths: ['.', sibling], sort_by: 'path' },
+      createRepoContext(directory, repo),
+    );
+    const result = await runRipgrep(input, new AbortController().signal);
+    expect(new Set(result.files.map((file) => file.file))).toEqual(
+      new Set([sibling, 'example.ts']),
+    );
+    for (const file of result.files)
+      expect(path.resolve(directory, file.file)).toBe(file.absolutePath);
   });
 
   test('runRipgrep excludes .git after user globs', async () => {

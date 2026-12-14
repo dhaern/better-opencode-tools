@@ -80,6 +80,15 @@ export async function executeMode<TState>(
     backend: cli.backend,
     warnings: options.warnings ?? [],
   };
+  // rg anchors path globs to its cwd, even with absolute search targets.
+  if (
+    cli.backend === 'rg' &&
+    !input.sequentialReplay &&
+    input.searchTargetKinds.length === 1 &&
+    input.searchTargetKinds[0] === 'directory'
+  ) {
+    baseResult.cwd = input.searchPath;
+  }
 
   if (signal.aborted) {
     return {
@@ -92,7 +101,11 @@ export async function executeMode<TState>(
 
   let proc: GrepProcess;
   try {
-    proc = (options.spawn ?? spawnRipgrep)(command, input.cwd, options.env);
+    proc = (options.spawn ?? spawnRipgrep)(
+      command,
+      baseResult.cwd,
+      options.env,
+    );
   } catch (error) {
     return classifySpawnError(baseResult, error, cli);
   }
@@ -179,13 +192,7 @@ export async function executeContentLikeMode(
   return executeMode(input, signal, cli, {
     command,
     init: () => ({
-      aggregator: new GrepAggregator({
-        cwd: input.cwd,
-        worktree: input.worktree,
-        maxResults: input.maxResults,
-        beforeContext: input.beforeContext,
-        afterContext: input.afterContext,
-      }),
+      aggregator: new GrepAggregator(input),
       killedForLimit: false,
     }),
     consumeStdout: async (stdout, proc, state) =>

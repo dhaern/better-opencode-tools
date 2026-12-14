@@ -1,10 +1,36 @@
 import path from 'node:path';
 import { MAX_LINE_LENGTH } from './constants';
 
-export function capRawLine(value: string): string {
-  // Even CRLF collapsing two raw units into one visible unit leaves enough
-  // content to detect truncation beyond the 2000-unit output boundary.
-  return value.slice(0, (MAX_LINE_LENGTH + 2) * 2);
+// Allow for CRLF collapsing two raw units into one visible unit.
+const RAW_LIMIT = (MAX_LINE_LENGTH + 2) * 2;
+
+export function capRawLine(value: string, at = 0, length = 0): string {
+  // Control bytes can expand to four visible characters (e.g. \x01).
+  if (at <= 0 || value.length * 4 <= MAX_LINE_LENGTH)
+    return value.slice(0, RAW_LIMIT);
+
+  const width = (text: string) =>
+    escapeControlCharsPreservingNewlines(normalizeDisplayText(text)).length;
+  const tail = value.slice(at, at + RAW_LIMIT);
+  const available = MAX_LINE_LENGTH - width(tail.slice(0, length));
+  if (at <= available && width(value.slice(0, at)) <= available)
+    return value.slice(0, RAW_LIMIT);
+
+  // Center the first hit, using spare space on the left near the line end.
+  const marker = available >= 3 ? '...' : '';
+  let budget =
+    Math.min(
+      available,
+      Math.max(MAX_LINE_LENGTH / 2, MAX_LINE_LENGTH - width(tail)),
+    ) - marker.length;
+  let start = at;
+  while (start > 0 && budget > 0) {
+    budget -= escapeControlCharsPreservingNewlines(value[start - 1]).length;
+    if (budget < 0) break;
+    start--;
+  }
+  if (/[\uDC00-\uDFFF]/.test(value[start])) start++;
+  return marker + value.slice(start, start + RAW_LIMIT - marker.length);
 }
 
 const CONTROL_ESCAPES: Record<number, string> = {
@@ -27,16 +53,13 @@ export function encodeBytesIdentity(bytes: Uint8Array): string {
   return `bytes:base64:${Buffer.from(bytes).toString('base64')}`;
 }
 
-export function getDisplayPath(absolutePath: string, worktree: string): string {
-  const root = path.parse(worktree).root;
-  if (worktree === root) {
-    return absolutePath;
-  }
-
-  const relative = path.relative(worktree, absolutePath);
+export function getDisplayPath(absolutePath: string, cwd: string): string {
+  const relative = path.relative(cwd, absolutePath);
   if (
     relative.length > 0 &&
-    !relative.startsWith('..') &&
+    relative !== '..' &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !relative.startsWith('~/') &&
     !path.isAbsolute(relative)
   ) {
     return relative;
@@ -146,12 +169,8 @@ function looksWindowsText(value: string): boolean {
   return /^[a-zA-Z]:[\\/]/.test(value) || value.startsWith('\\\\');
 }
 
-function getBytePathStyle(
-  rawBytes: Uint8Array,
-  cwd: string,
-  worktree: string,
-): BytePathStyle {
-  if (looksWindowsText(cwd) || looksWindowsText(worktree)) {
+function getBytePathStyle(rawBytes: Uint8Array, cwd: string): BytePathStyle {
+  if (looksWindowsText(cwd)) {
     return 'windows';
   }
 
@@ -294,7 +313,6 @@ function joinPathBytes(
 export function buildPathFromBytes(
   rawBytes: Uint8Array,
   cwd: string,
-  worktree: string,
 ): {
   absolutePath: string;
   displayPath: string;
@@ -307,36 +325,29 @@ export function buildPathFromBytes(
     const absolutePath = resolveAbsolutePath(decoded, cwd);
     return {
       absolutePath,
-      displayPath: getDisplayPath(absolutePath, worktree),
+      displayPath: getDisplayPath(absolutePath, cwd),
       replayPath: absolutePath,
       nonUtf8Path: false,
       pathKey: `utf8:${absolutePath}`,
     };
   }
 
-  const style = getBytePathStyle(rawBytes, cwd, worktree);
+  const style = getBytePathStyle(rawBytes, cwd);
   const normalizedCwd = trimTrailingSeparators(cwd, style);
-  const normalizedWorktree = trimTrailingSeparators(worktree, style);
   const cwdBytes = Buffer.from(normalizedCwd);
   const absoluteBytes = isAbsoluteBytes(rawBytes, style)
     ? Buffer.from(rawBytes)
     : joinPathBytes(cwdBytes, rawBytes, style);
-  const worktreeBytes = Buffer.from(normalizedWorktree);
   const absoluteIdentity = encodeBytesIdentity(absoluteBytes);
-  const worktreeRoot = isRootPathText(normalizedWorktree, style);
-  const relativeBytes = hasPathPrefixBytes(absoluteBytes, worktreeBytes, style)
-    ? absoluteBytes.subarray(
-        worktreeBytes.length +
-          (isSepByte(absoluteBytes[worktreeBytes.length], style) ? 1 : 0),
-      )
-    : absoluteBytes;
-  const displayPath = worktreeRoot
-    ? formatNonUtf8PathDisplay(absoluteBytes, absoluteBytes)
-    : formatNonUtf8PathDisplay(relativeBytes, absoluteBytes);
+  const displayBytes =
+    !isRootPathText(normalizedCwd, style) &&
+    hasPathPrefixBytes(absoluteBytes, cwdBytes, style)
+      ? absoluteBytes.subarray(cwdBytes.length + 1)
+      : absoluteBytes;
 
   return {
     absolutePath: absoluteIdentity,
-    displayPath,
+    displayPath: formatNonUtf8PathDisplay(displayBytes, absoluteBytes),
     nonUtf8Path: true,
     pathKey: absoluteIdentity,
   };

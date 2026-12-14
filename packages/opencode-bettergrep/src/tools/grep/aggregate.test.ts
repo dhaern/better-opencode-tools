@@ -15,7 +15,6 @@ describe('tools/grep/aggregate', () => {
     const repo = temps.createRepo();
     const aggregator = new GrepAggregator({
       cwd: repo,
-      worktree: repo,
       maxResults: 2,
       beforeContext: 1,
       afterContext: 1,
@@ -46,7 +45,6 @@ describe('tools/grep/aggregate', () => {
     const repoDir = temps.createRepo();
     const aggregator = new GrepAggregator({
       cwd: repoDir,
-      worktree: repoDir,
       maxResults: 10,
       beforeContext: 1,
       afterContext: 2,
@@ -134,7 +132,6 @@ describe('tools/grep/aggregate', () => {
     const repoDir = temps.createRepo();
     const aggregator = new GrepAggregator({
       cwd: repoDir,
-      worktree: repoDir,
       maxResults: 1,
       beforeContext: 0,
       afterContext: 2,
@@ -181,7 +178,6 @@ describe('tools/grep/aggregate', () => {
     const repoDir = temps.createRepo();
     const aggregator = new GrepAggregator({
       cwd: repoDir,
-      worktree: repoDir,
       maxResults: 5,
       beforeContext: 0,
       afterContext: 0,

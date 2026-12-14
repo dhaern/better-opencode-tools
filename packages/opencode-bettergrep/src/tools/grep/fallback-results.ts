@@ -18,7 +18,7 @@ import type {
 
 type FileListInput = Pick<
   NormalizedGrepInput,
-  'cwd' | 'maxResults' | 'sortBy' | 'sortOrder' | 'worktree'
+  'cwd' | 'maxResults' | 'sortBy' | 'sortOrder'
 >;
 
 const PATH_KEY_BYTES_PREFIX = 'bytes:base64:';
@@ -130,12 +130,12 @@ export function admitFileBytes(
   files: Map<string, GrepFileMatch>,
   admission: Admission | null,
   rawPath: Uint8Array,
-  input: Pick<NormalizedGrepInput, 'cwd' | 'worktree'>,
+  input: Pick<NormalizedGrepInput, 'cwd'>,
   // GNU fallback results omit a false nonUtf8Path while ripgrep results
   // carry it explicitly; each backend keeps its exact observable shape.
   dropFalseNonUtf8 = false,
 ): GrepFileMatch | null {
-  const pathInfo = buildPathFromBytes(rawPath, input.cwd, input.worktree);
+  const pathInfo = buildPathFromBytes(rawPath, input.cwd);
   const existing = files.get(pathInfo.pathKey);
   if (existing) return existing;
 

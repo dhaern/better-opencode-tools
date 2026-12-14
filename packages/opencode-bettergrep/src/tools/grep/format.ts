@@ -53,7 +53,7 @@ function formatLine(
   }
   const visibleText =
     escapedText.length > MAX_LINE_LENGTH
-      ? `${escapedText.slice(0, MAX_LINE_LENGTH)}...`
+      ? `${escapedText.slice(0, MAX_LINE_LENGTH).replace(/[\uD800-\uDBFF]$/, '')}...`
       : escapedText;
   const parts = visibleText.split('\n');
   if (parts.length <= 1) {
