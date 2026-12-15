@@ -1,5 +1,4 @@
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
-import { createHash } from 'node:crypto';
 import fs, {
   chmodSync,
   mkdirSync,
@@ -8,7 +7,6 @@ import fs, {
   symlinkSync,
   unlinkSync,
   utimesSync,
-  writeFileSync,
 } from 'node:fs';
 import { join, relative } from 'node:path';
 import { createBgrep } from '@better-opencode/internal/rg/bgrep';
@@ -16,6 +14,10 @@ import {
   bgrepName,
   bgrepTarget,
 } from '@better-opencode/internal/rg/bgrep-release';
+import {
+  executable,
+  writeTestMetadata,
+} from '@better-opencode/internal/test/workspace';
 import { ensureSupervisorRuntime } from '../../utils/process-output';
 import {
   CleanupUnconfirmedError,
@@ -64,22 +66,18 @@ function isolate() {
   process.env.XDG_CACHE_HOME = dir;
   return dir;
 }
-const executable = (path: string, body: string) =>
-  writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
 const counter = (path: string) => `printf x >> '${path}'\necho ripgrep`;
 const probes = (path: string) => readFileSync(path, 'utf8').length;
 
 function holdUpdate() {
   const pending = Promise.withResolvers<Response>();
   const started = Promise.withResolvers<void>();
+  const hold = () => {
+    started.resolve();
+    return pending.promise;
+  };
   const lookup = spyOn(globalThis, 'fetch').mockImplementation(
-    Object.assign(
-      () => {
-        started.resolve();
-        return pending.promise;
-      },
-      { preconnect: fetch.preconnect },
-    ),
+    Object.assign(hold, { preconnect: fetch.preconnect }),
   );
   return { pending, started: started.promise, lookup };
 }
@@ -384,17 +382,7 @@ posix(
       meta = getRipgrepMetadataPath(),
       count = join(dir, 'probes');
     const writeMeta = (version: string) =>
-      writeFileSync(
-        meta,
-        JSON.stringify({
-          version,
-          assetName: 'rg.tar.gz',
-          archiveSha256: 'a'.repeat(64),
-          binarySha256: createHash('sha256')
-            .update(readFileSync(file))
-            .digest('hex'),
-        }),
-      );
+      writeTestMetadata(meta, file, version);
     executable(file, counter(count));
     writeMeta('15.2.0');
     const candidate = await preflight();

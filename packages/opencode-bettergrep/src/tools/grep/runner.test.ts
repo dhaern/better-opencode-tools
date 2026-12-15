@@ -1,5 +1,4 @@
 import { expect, spyOn, test } from 'bun:test';
-import { createHash } from 'node:crypto';
 import {
   chmodSync,
   closeSync,
@@ -13,6 +12,10 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { bgrepCache } from '@better-opencode/internal/rg/bgrep-release';
+import {
+  executable,
+  writeTestMetadata,
+} from '@better-opencode/internal/test/workspace';
 import which from 'which';
 import { executeDirectMode } from './direct';
 import { runRipgrep } from './runner';
@@ -75,13 +78,10 @@ posix(
     await withBin(dir, async () => {
       expect(await search()).toMatchObject({ metadata: { backend: 'rg' } });
       const binary = path.join(dir, 'bgrep');
-      writeFileSync(
-        binary,
-        `#!/bin/sh
-if [ "$1" = "--version" ]; then printf 'bgrep 0.1.7\\r\\n'; exit; fi
-exec ${JSON.stringify(rg)} "$@"`,
-        { mode: 0o755 },
-      );
+      const script = (version: string) =>
+        `if [ "$1" = "--version" ]; then printf 'bgrep ${version}\\r\\n'; exit; fi
+exec ${JSON.stringify(rg)} "$@"`;
+      executable(binary, script('0.1.7'));
       expect(await search({ pcre2: true })).toMatchObject({
         metadata: { backend: 'rg' },
       });
@@ -103,25 +103,17 @@ exec ${JSON.stringify(rg)} "$@"`,
       const cache = bgrepCache('grep');
       mkdirSync(cache.dir, { recursive: true });
       const managed = path.join(cache.dir, cache.binary);
-      const bytes = readFileSync(binary, 'utf8').replace('0.1.7', '0.1.10');
-      writeFileSync(managed, bytes, { mode: 0o755 });
-      writeFileSync(
-        cache.metadata,
-        JSON.stringify({
-          version: '0.1.10',
-          assetName: 'bgrep.tar.gz',
-          archiveSha256: '1'.repeat(64),
-          binarySha256: createHash('sha256').update(bytes).digest('hex'),
-        }),
-      );
+      const body = script('0.1.10');
+      executable(managed, body);
+      writeTestMetadata(cache.metadata, managed, '0.1.10');
       expect(await search()).toMatchObject({
         metadata: { command: expect.arrayContaining([managed]) },
       });
-      writeFileSync(managed, `${bytes}\n`);
+      executable(managed, `${body}\n`);
       expect(await search()).toMatchObject({
         metadata: { command: expect.arrayContaining([binary]) },
       });
-      writeFileSync(managed, bytes);
+      executable(managed, body);
       unlinkSync(binary);
       expect(await search()).toMatchObject({ metadata: { backend: 'rg' } });
     });
@@ -135,17 +127,15 @@ posix(
     const dir = temps.createDir();
     const log = path.join(dir, 'probes');
     const binary = path.join(dir, 'rg');
-    writeFileSync(
+    executable(
       binary,
-      `#!/bin/sh
-if [ "$1" = "--version" ]; then
+      `if [ "$1" = "--version" ]; then
   echo probe >> "${log}"
   echo 'ripgrep 15.2.0'
   exit 0
 fi
 echo 'spawn failed: ENOENT' >&2
 exit 2`,
-      { mode: 0o755 },
     );
     await withBin(path.relative(process.cwd(), dir), async () => {
       const first = await run(root);
@@ -164,9 +154,7 @@ posixGnu(
     const dir = temps.createDir();
     const binary = path.join(dir, 'rg');
     const fallback = path.join(dir, 'grep');
-    writeFileSync(binary, `#!/bin/sh\nexec ${JSON.stringify(rg)} "$@"\n`, {
-      mode: 0o755,
-    });
+    executable(binary, `exec ${JSON.stringify(rg)} "$@"`);
     copyFileSync(which.sync('grep', { nothrow: false }), fallback);
     chmodSync(fallback, 0o755);
     await withBin(dir, async () => {
