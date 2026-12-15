@@ -1,8 +1,8 @@
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
+  type ArchiveIO,
   cleanupInstallOrphans,
-  type InstallOptions,
   installRelease,
 } from './archive';
 import { cacheDir, type SearchTool, serializeMetadata } from './cache-paths';
@@ -10,9 +10,13 @@ import type { Release } from './release';
 
 const origin = 'https://blood-lang.org/releases/bgrep';
 export const bgrepName = process.platform === 'win32' ? 'bgrep.exe' : 'bgrep';
-export const bgrepDir = (tool: SearchTool) =>
-  join(cacheDir(tool), '..', 'bgrep');
-export const metadataName = '.bgrep-metadata.json';
+export function bgrepCache(tool: SearchTool) {
+  const dir = join(cacheDir(tool), '..', 'bgrep');
+  const metadata = join(dir, '.bgrep-metadata.json');
+  return { tool, dir, binary: bgrepName, metadata };
+}
+export type BgrepCache = ReturnType<typeof bgrepCache>;
+type Asset = { archive: string; url: string; sha256: string; size: number };
 
 export function newer(a: string, b: string) {
   const left = a.split('.').map(BigInt);
@@ -62,10 +66,7 @@ export async function latestBgrep(
     tool: string;
     version: string;
     sums_url: string;
-    targets?: Record<
-      string,
-      { archive: string; url: string; sha256: string; size: number }
-    >;
+    targets?: Record<string, Asset>;
   };
   const { version, sums_url, targets } = manifest;
   const base = `${origin}/v${version}`;
@@ -100,11 +101,7 @@ export async function latestBgrep(
   return { url, assetName, version, extension, archiveSha256: sha256, size };
 }
 
-export interface BgrepInstall
-  extends Pick<
-    InstallOptions,
-    'extract' | 'hash' | 'maxEntries' | 'maxArchiveBytes'
-  > {
+export interface BgrepInstall extends ArchiveIO {
   lock: (
     dir: string,
     publish: (signal?: AbortSignal) => Promise<string>,
@@ -112,37 +109,34 @@ export interface BgrepInstall
 }
 
 export async function installBgrep(
-  tool: SearchTool,
+  cache: BgrepCache,
   release: Release & { size: number },
   options: BgrepInstall,
   version: (path: string) => Promise<string | undefined>,
-  installed: () => Promise<string | undefined>,
-  dir = bgrepDir(tool),
+  installed: (cache: BgrepCache) => Promise<{ version: string } | undefined>,
 ) {
-  const metadata = join(dir, metadataName);
-  return installRelease(tool, release, {
+  const { size } = release;
+  return installRelease(cache.tool, release, {
     ...options,
-    destination: { dir, metadata, binary: bgrepName, size: release.size },
-    maxArchiveBytes: Math.min(
-      options.maxArchiveBytes ?? release.size,
-      release.size,
-    ),
+    destination: { ...cache, size },
+    maxArchiveBytes: Math.min(options.maxArchiveBytes ?? size, size),
     async validate(path) {
       if ((await version(path)) !== release.version)
         throw new Error('Unexpected staged bgrep version');
     },
     publish: (input) =>
-      options.lock(dir, async (signal) => {
-        await cleanupInstallOrphans(dir, signal);
-        const current = await installed();
-        if (current && !newer(release.version, current)) return input.final;
+      options.lock(input.dir, async (signal) => {
+        await cleanupInstallOrphans(input.dir, signal);
+        const current = await installed(cache);
+        if (current && !newer(input.version, current.version))
+          return input.final;
         const temporary = `${input.staged}.json`;
         await writeFile(temporary, serializeMetadata(input), { flag: 'wx' });
         signal?.throwIfAborted();
         // A busy Windows executable must leave the old pair intact.
         await rename(input.staged, input.final);
         signal?.throwIfAborted();
-        await rename(temporary, metadata);
+        await rename(temporary, input.metadata);
         return input.final;
       }),
   });

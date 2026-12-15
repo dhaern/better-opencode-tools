@@ -12,10 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
-import {
-  bgrepDir,
-  metadataName,
-} from '@better-opencode/internal/rg/bgrep-release';
+import { bgrepCache } from '@better-opencode/internal/rg/bgrep-release';
 import which from 'which';
 import { executeDirectMode } from './direct';
 import { runRipgrep } from './runner';
@@ -103,13 +100,13 @@ exec ${JSON.stringify(rg)} "$@"`,
       expect(await search({ sort_by: 'mtime' })).toMatchObject({
         metadata: { backend: 'bgrep', matches: 2 },
       });
-      const cache = bgrepDir('grep');
-      mkdirSync(cache, { recursive: true });
-      const managed = path.join(cache, 'bgrep');
+      const cache = bgrepCache('grep');
+      mkdirSync(cache.dir, { recursive: true });
+      const managed = path.join(cache.dir, cache.binary);
       const bytes = readFileSync(binary, 'utf8').replace('0.1.7', '0.1.10');
       writeFileSync(managed, bytes, { mode: 0o755 });
       writeFileSync(
-        path.join(cache, metadataName),
+        cache.metadata,
         JSON.stringify({
           version: '0.1.10',
           assetName: 'bgrep.tar.gz',

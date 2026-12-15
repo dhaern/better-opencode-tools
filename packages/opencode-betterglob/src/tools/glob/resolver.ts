@@ -19,17 +19,16 @@ import {
   probeRipgrepVersion,
 } from './rg-cache';
 
+type PreferredResolver = (
+  signal?: AbortSignal,
+) => Promise<ResolvedGlobCli | undefined>;
+
 export interface ResolvedGlobCli {
   path: string;
   backend: 'rg' | 'bgrep';
-  source:
-    | 'system-rg'
-    | 'managed-rg'
-    | 'missing-rg'
-    | 'system-bgrep'
-    | 'managed-bgrep';
+  source: `${'system' | 'managed'}-${'rg' | 'bgrep'}` | 'missing-rg';
   current?: () => boolean;
-  refresh?: (signal?: AbortSignal) => Promise<ResolvedGlobCli | undefined>;
+  refresh?: PreferredResolver;
   stamp?: string;
 }
 
@@ -114,16 +113,14 @@ async function defaultValidateExecutableAsync(
 export async function resolveGlobCliAsync(
   deps: GlobResolverDependencies = DEFAULT_DEPS,
   signal?: AbortSignal,
-  bgrep?: (signal?: AbortSignal) => Promise<ResolvedGlobCli | undefined>,
+  bgrep?: PreferredResolver,
 ): Promise<ResolvedGlobCli> {
   if (signal?.aborted) {
     throw new AbortWaitError();
   }
 
-  if (bgrep) {
-    const cli = await bgrep(signal);
-    if (cli) return { ...cli, refresh: bgrep };
-  }
+  const preferred = bgrep && (await bgrep(signal));
+  if (preferred) return { ...preferred, refresh: bgrep };
   const find = deps.findExecutableAsync ?? defaultFindExecutableAsync;
   const validate =
     deps.validateExecutableAsync ?? defaultValidateExecutableAsync;

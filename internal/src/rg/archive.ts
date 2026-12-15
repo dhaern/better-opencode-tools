@@ -152,17 +152,20 @@ export async function cleanupInstallOrphans(
   }
 }
 
-export interface InstallOptions {
+export interface ArchiveIO {
   extract: (
     archive: string,
     dir: string,
     signal?: AbortSignal,
   ) => Promise<void>;
-  validate: (file: string, signal?: AbortSignal) => Promise<void>;
   hash: (file: string, signal?: AbortSignal) => Promise<string>;
-  publish: (input: StagedBinary, signal?: AbortSignal) => Promise<string>;
   maxArchiveBytes?: number;
   maxEntries?: number;
+}
+
+interface InstallOptions extends ArchiveIO {
+  validate: (file: string, signal?: AbortSignal) => Promise<void>;
+  publish: (input: StagedBinary, signal?: AbortSignal) => Promise<string>;
   destination?: { dir: string; binary: string; metadata: string; size: number };
 }
 
@@ -172,15 +175,16 @@ export async function installRelease(
   options: InstallOptions,
   signal?: AbortSignal,
 ): Promise<string> {
-  const dir = options.destination?.dir ?? cacheDir(tool);
-  const binary = options.destination?.binary ?? binaryName();
+  const dest = options.destination;
+  const dir = dest?.dir ?? cacheDir(tool);
+  const binary = dest?.binary ?? binaryName();
   const tmp = join(
     dir,
     `.install-${Date.now()}-${randomBytes(3).toString('hex')}`,
   );
   const archive = join(
     tmp,
-    `${options.destination ? binary : 'ripgrep'}.${release.extension}`,
+    `${dest?.binary ?? 'ripgrep'}.${release.extension}`,
   );
   const extract = join(tmp, 'extract');
   const staged = join(tmp, binary);
@@ -196,7 +200,7 @@ export async function installRelease(
       archive,
       signal,
       options.maxArchiveBytes,
-      options.destination?.size,
+      dest?.size,
     );
     signal?.throwIfAborted();
     if (digest !== archiveSha256)
@@ -222,7 +226,7 @@ export async function installRelease(
       {
         dir,
         final: join(dir, binary),
-        metadata: options.destination?.metadata ?? metadataPath(dir),
+        metadata: dest?.metadata ?? metadataPath(dir),
         staged,
         version,
         assetName,

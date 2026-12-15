@@ -30,6 +30,12 @@ export type RunRgOperation = (
   run: (timeoutMs: number) => Promise<GrepSearchResult>,
 ) => Promise<GrepSearchResult>;
 
+function warnPartial(result: GrepSearchResult, cli: SearchCli, detail: string) {
+  const engine = cli.backend === 'bgrep' ? 'bgrep' : 'ripgrep';
+  result.truncated = true;
+  result.warnings.push(`Partial ${engine} failure: ${detail}`);
+}
+
 export function stopPartialSearch(
   result: GrepSearchResult,
   signal: AbortSignal,
@@ -133,12 +139,7 @@ export async function executeDirectMode(
     if (result.error && !hasVisibleResults(result)) failures.add(result.error);
     const detail = [...failures].join('\n');
     if (!hasVisibleResults(result)) result.error = detail;
-    else {
-      result.truncated = true;
-      result.warnings.push(
-        `Partial ${cli.backend === 'bgrep' ? 'bgrep' : 'ripgrep'} failure: ${detail}`,
-      );
-    }
+    else warnPartial(result, cli, detail);
   }
   return result;
 }
@@ -234,10 +235,7 @@ async function runRoot(
   const detail =
     result.stderr || `${cli.backend} exited with code ${result.exitCode}`;
   if (hasVisibleResults(result)) {
-    result.truncated = true;
-    result.warnings.push(
-      `Partial ${cli.backend === 'bgrep' ? 'bgrep' : 'ripgrep'} failure: ${detail}`,
-    );
+    warnPartial(result, cli, detail);
     result.stderr = '';
   } else if (isTransientStderr(result.stderr)) {
     throw new RetryableRipgrepError(result.stderr);

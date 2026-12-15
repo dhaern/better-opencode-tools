@@ -21,6 +21,7 @@ import {
   CleanupUnconfirmedError,
   SupervisorRuntimeError,
 } from '../../utils/process-supervisor';
+import { bgrepInstall } from './downloader';
 import {
   resolveGlobCliAsync as preflight,
   resetGlobCliResolverForTests,
@@ -99,11 +100,7 @@ test('cancelling a cold bgrep probe does not cancel a concurrent search', async 
       signal?.throwIfAborted();
       return { exitCode: 0, stdout: 'bgrep 0.1.7' };
     },
-    {
-      extract: async () => {},
-      hash: async () => '',
-      lock: async (_, publish) => publish(),
-    },
+    bgrepInstall,
   );
   const first = select(a.signal);
   const second = select(new AbortController().signal);

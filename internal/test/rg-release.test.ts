@@ -10,11 +10,10 @@ import {
 import { join } from 'node:path';
 import { downloadArchive, findBinaryRecursive } from '../src/rg/archive';
 import {
-  bgrepDir,
+  bgrepCache,
   bgrepName,
   installBgrep,
   latestBgrep,
-  metadataName,
   newer,
 } from '../src/rg/bgrep-release';
 import { platformCandidates } from '../src/rg/release';
@@ -22,7 +21,7 @@ import { createTempTracker, trackRipgrepCache } from './workspace';
 
 describe('ripgrep release and archive', () => {
   const temps = createTempTracker();
-  const isolate = trackRipgrepCache(() => bgrepDir('grep'));
+  const isolate = trackRipgrepCache(() => bgrepCache('grep').dir);
 
   test('bgrep checks numeric versions and matching release checksums before download', async () => {
     expect(newer('0.10.0', '0.9.99')).toBe(true);
@@ -55,9 +54,10 @@ describe('ripgrep release and archive', () => {
   });
 
   test('a bad staged version or a failed binary rename preserves the existing bgrep pair', async () => {
-    const { dir } = isolate();
-    const final = join(dir, bgrepName),
-      metadata = join(dir, metadataName);
+    isolate();
+    const cache = bgrepCache('grep');
+    const final = join(cache.dir, bgrepName),
+      { metadata } = cache;
     writeFileSync(final, 'previous');
     writeFileSync(metadata, 'previous metadata');
     const release = {
@@ -74,7 +74,7 @@ describe('ripgrep release and archive', () => {
     let staged = '';
     const install = (version: string) =>
       installBgrep(
-        'grep',
+        cache,
         release,
         {
           extract: async (_, dest) =>
@@ -91,7 +91,7 @@ describe('ripgrep release and archive', () => {
           },
         },
         async () => version,
-        async () => '0.1.6',
+        async () => ({ version: '0.1.6' }),
       );
     await expect(install('0.1.6')).rejects.toThrow('staged bgrep version');
     expect(staged).toBe('');

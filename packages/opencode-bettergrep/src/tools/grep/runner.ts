@@ -5,6 +5,7 @@ import { executeGrepFallback } from './fallback';
 import { buildGrepCommand } from './fallback-command';
 import { executeMtimeMode, planDiscovery } from './mtime';
 import {
+  type BgrepCli,
   invalidateGrepCliResolverCache,
   resolveGrepCliWithAutoInstall,
   type SearchCli,
@@ -44,7 +45,7 @@ function planSearch(input: NormalizedGrepInput, cli: SearchCli) {
 export async function runRipgrep(
   input: NormalizedGrepInput,
   signal: AbortSignal,
-  bgrep?: (signal: AbortSignal) => Promise<SearchCli | undefined>,
+  bgrep?: (signal: AbortSignal) => Promise<BgrepCli | undefined>,
 ): Promise<GrepSearchResult> {
   const deadline = Date.now() + input.timeoutMs;
   const abort = createGlobalAbortState(signal, input.timeoutMs);
@@ -87,26 +88,23 @@ export async function runRipgrep(
           input.multiline &&
           input.maxCountPerFile !== undefined &&
           input.afterContext > 0);
-      const preferred =
-        !requireRg && bgrep
-          ? await raceWithAbort(bgrep(abort.signal), abort.signal)
-          : undefined;
-      const cli =
-        preferred ??
-        (await resolveGrepCliWithAutoInstall(undefined, abort.signal));
+      const { signal } = abort;
+      let cli: SearchCli | undefined;
+      if (!requireRg && bgrep) cli = await raceWithAbort(bgrep(signal), signal);
+      cli ??= await resolveGrepCliWithAutoInstall(undefined, signal);
       plan = planSearch(input, cli);
       if (plan.kind === 'grep') {
         return executeGrepFallback(
           { ...input, timeoutMs: remainingTimeout(deadline) },
-          abort.signal,
+          signal,
           plan.cli,
           plan.invocation,
         );
       }
 
       return plan.kind === 'mtime'
-        ? executeMtimeMode(input, abort.signal, cli, plan, deadline, withRetry)
-        : executeDirectMode(input, abort.signal, cli, {
+        ? executeMtimeMode(input, signal, cli, plan, deadline, withRetry)
+        : executeDirectMode(input, signal, cli, {
             plan,
             deadline,
             withRetry,

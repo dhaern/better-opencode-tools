@@ -3,13 +3,13 @@ import { readFile } from 'node:fs/promises';
 import { delimiter, join, resolve } from 'node:path';
 import { debuglog } from 'node:util';
 import {
+  type BgrepCache,
   type BgrepInstall,
-  bgrepDir,
+  bgrepCache,
   bgrepName,
   bgrepTarget,
   installBgrep,
   latestBgrep,
-  metadataName,
   newer,
 } from './bgrep-release';
 import type { SearchTool } from './cache-paths';
@@ -46,12 +46,6 @@ type Probe = (
   signal?: AbortSignal,
 ) => Promise<{ exitCode: number; stdout: string }>;
 
-async function bgrepVersion(probe: Probe, file: string, signal?: AbortSignal) {
-  const { exitCode, stdout } = await probe(file, signal);
-  if (exitCode !== 0) throw new Error('bgrep --version failed');
-  return /^bgrep (\d+\.\d+\.\d+)$/.exec(stdout.split(/\r?\n/, 1)[0])?.[1];
-}
-
 export function createBgrep(
   tool: SearchTool,
   probe: Probe,
@@ -61,22 +55,25 @@ export function createBgrep(
   // Only completed work can be reused: each cold probe or hash owns its signal.
   const versions = new Map<string, string>();
   let digest: { id: string; hash: string } | undefined;
+  async function probeVersion(file: string, signal?: AbortSignal) {
+    const { exitCode, stdout } = await probe(file, signal);
+    if (exitCode !== 0) throw new Error('bgrep --version failed');
+    return /^bgrep (\d+\.\d+\.\d+)$/.exec(stdout.split(/\r?\n/, 1)[0])?.[1];
+  }
   async function versionOf(path: string, id: string, signal?: AbortSignal) {
     const cached = versions.get(id);
     if (cached) return cached;
-    const version = await bgrepVersion(probe, path, signal).catch(
-      () => undefined,
-    );
+    const version = await probeVersion(path, signal).catch(() => undefined);
     signal?.throwIfAborted();
     if (!version || stamp(path) !== id) return;
     versions.set(id, version);
     return version;
   }
-  async function managed(dir: string, signal?: AbortSignal) {
-    const path = join(dir, bgrepName);
+  async function managed(cache: BgrepCache, signal?: AbortSignal) {
+    const { metadata } = cache;
+    const path = join(cache.dir, cache.binary);
     const id = stamp(path);
     if (!id) return;
-    const metadata = join(dir, metadataName);
     const meta = stamp(metadata, false);
     if (!meta) return;
     try {
@@ -97,32 +94,26 @@ export function createBgrep(
       digest = { id, hash };
       const version = await versionOf(path, id, signal);
       if (
-        version &&
-        version === info.version &&
-        meta === stamp(metadata, false)
+        !version ||
+        version !== info.version ||
+        meta !== stamp(metadata, false)
       )
-        return {
-          path,
-          version,
-          current: () => stamp(path) === id && stamp(metadata, false) === meta,
-        };
+        return;
+      return {
+        path,
+        version,
+        current: () => stamp(path) === id && stamp(metadata, false) === meta,
+      };
     } catch {
       signal?.throwIfAborted();
     }
   }
-  async function update(current: string, dir: string) {
+  async function update(current: string, cache: BgrepCache) {
     const key = await bgrepTarget();
     if (!key) return;
     const release = await latestBgrep(current, key);
-    if (release)
-      await installBgrep(
-        tool,
-        release,
-        options,
-        (file) => bgrepVersion(probe, file),
-        async () => (await managed(dir))?.version,
-        dir,
-      );
+    if (!release) return;
+    await installBgrep(cache, release, options, probeVersion, managed);
   }
   return async (signal?: AbortSignal) => {
     signal?.throwIfAborted();
@@ -131,19 +122,17 @@ export function createBgrep(
     const { path, id } = system;
     const version = await versionOf(path, id, signal);
     if (!version) return;
-    const dir = bgrepDir(tool);
-    const cached = await managed(dir, signal);
+    const cache = bgrepCache(tool);
+    const cached = await managed(cache, signal);
     signal?.throwIfAborted();
     const selected =
       cached && newer(cached.version, version) ? cached : undefined;
     if (!checked) {
       checked = true;
-      setImmediate(
-        () =>
-          void update(selected?.version ?? version, dir).catch(
-            debuglog(`opencode-better${tool}`),
-          ),
-      );
+      const log = debuglog(`opencode-better${tool}`);
+      setImmediate(() => {
+        void update(selected?.version ?? version, cache).catch(log);
+      });
     }
     return {
       path: selected?.path ?? path,

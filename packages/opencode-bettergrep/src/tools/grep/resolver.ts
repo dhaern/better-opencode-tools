@@ -27,13 +27,13 @@ export interface ResolvedGrepCli {
   source: 'system-rg' | 'managed-rg' | 'system-gnu-grep' | 'missing-rg';
 }
 
-export type SearchCli =
-  | ResolvedGrepCli
-  | {
-      path: string;
-      backend: 'bgrep';
-      source: 'system-bgrep' | 'managed-bgrep';
-    };
+export interface BgrepCli {
+  path: string;
+  backend: 'bgrep';
+  source: 'system-bgrep' | 'managed-bgrep';
+}
+
+export type SearchCli = ResolvedGrepCli | BgrepCli;
 
 interface GrepResolverDependencies {
   findExecutable?: (name: string) => string | null;
