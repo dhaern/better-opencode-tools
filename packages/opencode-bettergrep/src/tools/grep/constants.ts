@@ -2,7 +2,7 @@ export const GREP_TOOL_ID = 'grep';
 export const RG_BINARY = 'rg';
 export const GREP_BINARY = 'grep';
 
-export const GREP_DESCRIPTION = `A powerful local search tool built on ripgrep.
+export const GREP_DESCRIPTION = `Local content search with bgrep or ripgrep and a GNU grep fallback.
 
 Usage:
 - Base args: pattern, path?, include?

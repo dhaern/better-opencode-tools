@@ -99,7 +99,7 @@ export const grepArgsSchema: Record<string, unknown> = {
     .positive()
     .optional()
     .describe(
-      'Optional ripgrep per-file match cap. Uses rg max-count when supported by the selected output mode.',
+      'Optional per-file match cap. Uses --max-count when supported by the selected output mode.',
     ),
   timeout_ms: z
     .number()
@@ -107,7 +107,7 @@ export const grepArgsSchema: Record<string, unknown> = {
     .positive()
     .max(MAX_GREP_TIMEOUT_MS)
     .default(DEFAULT_GREP_TIMEOUT_MS)
-    .describe('Timeout in milliseconds for the rg process.'),
+    .describe('Timeout in milliseconds for the search process.'),
   hidden: z
     .boolean()
     .default(true)
@@ -125,7 +125,7 @@ export const grepArgsSchema: Record<string, unknown> = {
   invert_match: z
     .boolean()
     .default(false)
-    .describe('Invert the search so ripgrep returns non-matching lines.'),
+    .describe('Invert the search to return non-matching lines.'),
   multiline: z
     .boolean()
     .default(false)
@@ -166,7 +166,7 @@ export const grepArgsSchema: Record<string, unknown> = {
     .enum(['none', 'path', 'mtime'])
     .default('none')
     .describe(
-      'Optional result ordering. Path ordering uses ripgrep sort mode; mtime orders by file modification time.',
+      'Optional result ordering. Path sorts by file path; mtime sorts by file modification time.',
     ),
   sort_order: z
     .enum(['asc', 'desc'])

@@ -53,11 +53,14 @@ before saving a newer copy in its own cache. Searches never wait for an update.
 Your installation stays unchanged. Removing bgrep from `PATH` disables both
 the cached copy and update checks.
 
-`grep` uses the ripgrep path for `pcre2: true` and for multiline content searches
-that combine `max_count_per_file` with trailing context. These cases differ in
-bgrep 0.1.7. When you name a binary file explicitly, the two engines may report
-different line numbers and snippets. In `glob`, files with identical modification
-times may appear in a different order.
+`grep` uses ripgrep for `pcre2: true` and for multiline content searches that
+combine `max_count_per_file` with trailing context.
+See [blood#17](https://github.com/anomalyco/blood/issues/17) for the differences in bgrep 0.1.7.
+
+For an explicitly named binary file, the plugin passes `--no-mmap`. With this
+flag, rg 16.0.0 treats NUL bytes as line breaks. bgrep 0.1.7 returns the result
+rg gives with memory mapping, so line numbers and snippets can differ.
+In `glob`, files with identical modification times may appear in a different order.
 
 ## ⏱️ Benchmark against the built-in tools
 

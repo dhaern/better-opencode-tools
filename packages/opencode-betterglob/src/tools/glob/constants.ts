@@ -3,7 +3,7 @@ export const RG_BINARY = 'rg';
 export const UNSUPPORTED_FOLLOW_SYMLINKS_ERROR =
   'follow_symlinks:true is unsupported: the rg process cannot be confined to destinations authorized before execution.';
 
-export const GLOB_DESCRIPTION = `Fast file pattern matching tool backed by ripgrep.
+export const GLOB_DESCRIPTION = `Fast file pattern matching with bgrep or ripgrep.
 
 Usage:
 - Base args: pattern, path?

@@ -42,6 +42,6 @@ export const globArgsSchema: Parameters<typeof tool>[0]['args'] = {
     .max(MAX_TIMEOUT_MS)
     .default(DEFAULT_GLOB_TIMEOUT_MS)
     .describe(
-      'Deadline in milliseconds covering automatic work: path preparation, binary resolution (including auto-install) and the rg process. Time spent waiting for permission prompts is excluded.',
+      'Deadline in milliseconds covering automatic work: path preparation, binary resolution (including auto-install) and the search process. Time spent waiting for permission prompts is excluded.',
     ),
 };

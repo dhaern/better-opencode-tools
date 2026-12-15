@@ -96,8 +96,14 @@ The plugin skips bgrep for `pcre2: true` and for `output_mode: "content"` with
 multiline matching, `max_count_per_file` and at least one line of trailing
 context. `multiline_dotall` implies multiline matching, and `context` can supply
 the trailing lines. In these cases bgrep 0.1.7 and rg can disagree about which
-lines count as matches. When you explicitly search a binary file, their line
-numbers and snippets may also differ.
+lines count as matches. See [blood#17](https://github.com/anomalyco/blood/issues/17).
+
+When you name a binary file explicitly, line numbers and snippets can differ.
+The plugin passes `--no-mmap`, which makes rg 16.0.0 treat NUL bytes as line
+breaks. bgrep 0.1.7 returns the same result as rg with memory mapping, even
+with `--no-mmap`. For example, in a search for `GNU grep` in the grep binary,
+rg with `--no-mmap` returned just `GNU grep` on line 24,867. With memory mapping,
+rg returned a 99-byte record on line 465, as did bgrep.
 
 The first search that selects bgrep starts one background update check per
 plugin instance. For a newer release on blood-lang.org, the plugin checks the
