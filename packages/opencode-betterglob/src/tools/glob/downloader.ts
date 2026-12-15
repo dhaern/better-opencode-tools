@@ -27,11 +27,12 @@ export async function extractTarGz(
   archive: string,
   dir: string,
   signal?: AbortSignal,
+  killProcessGroup?: boolean,
 ): Promise<void> {
   throwIfAborted(signal);
   const { exitCode, stderr } = await runProcess(
     tarArgs(archive, dir),
-    { stdout: 'ignore', stderr: 'pipe' },
+    { stdout: 'ignore', stderr: 'pipe', killProcessGroup },
     signal,
   );
   if (signal?.aborted) throw createAbortError();

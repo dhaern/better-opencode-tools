@@ -117,8 +117,8 @@ export async function installBgrep(
   options: BgrepInstall,
   version: (path: string) => Promise<string | undefined>,
   installed: () => Promise<string | undefined>,
+  dir = bgrepDir(tool),
 ) {
-  const dir = bgrepDir(tool);
   const metadata = join(dir, metadataName);
   return installRelease(tool, release, {
     ...options,

@@ -29,6 +29,7 @@ export interface ResolvedGlobCli {
     | 'system-bgrep'
     | 'managed-bgrep';
   current?: () => boolean;
+  refresh?: (signal?: AbortSignal) => Promise<ResolvedGlobCli | undefined>;
   stamp?: string;
 }
 
@@ -121,7 +122,7 @@ export async function resolveGlobCliAsync(
 
   if (bgrep) {
     const cli = await bgrep(signal);
-    if (cli) return cli;
+    if (cli) return { ...cli, refresh: bgrep };
   }
   const find = deps.findExecutableAsync ?? defaultFindExecutableAsync;
   const validate =
@@ -235,7 +236,7 @@ export async function resolveGlobCliWithAutoInstall(
     if (signal?.aborted) throw new AbortWaitError();
     if (stamp === cli.stamp) return cli;
   }
-  const current = await resolveGlobCliAsync(deps, signal);
+  const current = await resolveGlobCliAsync(deps, signal, cli?.refresh);
   if (current.source !== 'missing-rg') return current;
 
   // The install_ripgrep permission is asked once per execution by the tool.

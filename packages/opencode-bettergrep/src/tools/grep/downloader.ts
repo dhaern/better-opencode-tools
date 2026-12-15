@@ -29,7 +29,7 @@ import {
 import { detectLinuxLibc } from './rg-release';
 import { waitForExitAndStderr } from './runtime';
 
-async function extractTarGz(
+export async function extractTarGz(
   archive: string,
   dir: string,
   signal?: AbortSignal,

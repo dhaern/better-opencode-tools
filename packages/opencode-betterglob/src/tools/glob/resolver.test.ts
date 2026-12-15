@@ -11,6 +11,7 @@ import fs, {
   writeFileSync,
 } from 'node:fs';
 import { join, relative } from 'node:path';
+import { bgrepTarget } from '@better-opencode/internal/rg/bgrep-release';
 import { ensureSupervisorRuntime } from '../../utils/process-output';
 import {
   CleanupUnconfirmedError,
@@ -73,10 +74,27 @@ posix(
     );
     const ctx = createExecutionContext(dir);
     const tool = createGlobTool(ctx as never);
-    expect(await tool.execute({ pattern: '*.ts' }, ctx)).toMatchObject({
+    const pending = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    const lookup = spyOn(globalThis, 'fetch').mockImplementation(
+      Object.assign(
+        () => {
+          started.resolve();
+          return pending.promise;
+        },
+        { preconnect: fetch.preconnect },
+      ),
+    );
+    const supported = await bgrepTarget();
+    const search = tool.execute({ pattern: '*.ts' }, ctx);
+    if (supported) await started.promise;
+    expect(await search).toMatchObject({
       metadata: { backend: 'bgrep', count: 1 },
     });
     expect(ctx.ask.mock.calls.map(([ask]) => ask.permission)).toEqual(['glob']);
+    pending.resolve(new Response('offline', { status: 503 }));
+    await tool.execute({ pattern: '*.ts' }, ctx);
+    expect(lookup).toHaveBeenCalledTimes(supported ? 1 : 0);
   },
 );
 

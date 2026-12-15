@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   closeSync,
@@ -7,9 +8,14 @@ import {
   openSync,
   readFileSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
+import {
+  bgrepDir,
+  metadataName,
+} from '@better-opencode/internal/rg/bgrep-release';
 import which from 'which';
 import { executeDirectMode } from './direct';
 import { runRipgrep } from './runner';
@@ -97,6 +103,30 @@ exec ${JSON.stringify(rg)} "$@"`,
       expect(await search({ sort_by: 'mtime' })).toMatchObject({
         metadata: { backend: 'bgrep', matches: 2 },
       });
+      const cache = bgrepDir('grep');
+      mkdirSync(cache, { recursive: true });
+      const managed = path.join(cache, 'bgrep');
+      const bytes = readFileSync(binary, 'utf8').replace('0.1.7', '0.1.10');
+      writeFileSync(managed, bytes, { mode: 0o755 });
+      writeFileSync(
+        path.join(cache, metadataName),
+        JSON.stringify({
+          version: '0.1.10',
+          assetName: 'bgrep.tar.gz',
+          archiveSha256: '1'.repeat(64),
+          binarySha256: createHash('sha256').update(bytes).digest('hex'),
+        }),
+      );
+      expect(await search()).toMatchObject({
+        metadata: { command: expect.arrayContaining([managed]) },
+      });
+      writeFileSync(managed, `${bytes}\n`);
+      expect(await search()).toMatchObject({
+        metadata: { command: expect.arrayContaining([binary]) },
+      });
+      writeFileSync(managed, bytes);
+      unlinkSync(binary);
+      expect(await search()).toMatchObject({ metadata: { backend: 'rg' } });
     });
   },
 );

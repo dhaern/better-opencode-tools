@@ -1,3 +1,4 @@
+import { raceWithAbort } from './cli-probe';
 import { DEFAULT_GREP_RETRY_COUNT, RG_BINARY } from './constants';
 import { executeDirectMode, type RunRgOperation } from './direct';
 import { executeGrepFallback } from './fallback';
@@ -86,7 +87,10 @@ export async function runRipgrep(
           input.multiline &&
           input.maxCountPerFile !== undefined &&
           input.afterContext > 0);
-      const preferred = requireRg ? undefined : await bgrep?.(abort.signal);
+      const preferred =
+        !requireRg && bgrep
+          ? await raceWithAbort(bgrep(abort.signal), abort.signal)
+          : undefined;
       const cli =
         preferred ??
         (await resolveGrepCliWithAutoInstall(undefined, abort.signal));

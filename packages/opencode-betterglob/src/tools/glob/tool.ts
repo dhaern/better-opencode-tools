@@ -10,14 +10,22 @@ import {
   tool,
 } from '@opencode-ai/plugin';
 import { raceSignal } from '../../utils/abort';
+import { extractZip } from '../../utils/zip-extractor';
 import { GLOB_DESCRIPTION, GLOB_TOOL_ID } from './constants';
+import { extractTarGz } from './downloader';
 import { formatGlobResult } from './format';
+import {
+  computeSha256Async,
+  MAX_ARCHIVE_BYTES,
+  MAX_EXTRACTED_ENTRIES,
+} from './install-io';
 import { normalizeGlobInputAsync, resolveGlobScope } from './normalize';
 import {
   probeBgrep,
   type ResolvedGlobCli,
   resolveGlobCliAsync,
 } from './resolver';
+import { withInstallLock } from './rg-publication';
 import { runRipgrep } from './runner';
 import { globArgsSchema } from './schema';
 import {
@@ -49,7 +57,16 @@ export function createGlobTool(
   options: CreateGlobToolOptions = {},
 ): ToolDefinition {
   const run = options.run ?? runRipgrep;
-  const bgrep = createBgrep(probeBgrep);
+  const bgrep = createBgrep('glob', probeBgrep, {
+    extract:
+      process.platform === 'win32'
+        ? extractZip
+        : (archive, dir, signal) => extractTarGz(archive, dir, signal, false),
+    hash: computeSha256Async,
+    maxArchiveBytes: MAX_ARCHIVE_BYTES,
+    maxEntries: MAX_EXTRACTED_ENTRIES,
+    lock: withInstallLock,
+  });
   const resolveCli =
     options.resolveCli ??
     ((signal?: AbortSignal) => resolveGlobCliAsync(undefined, signal, bgrep));
