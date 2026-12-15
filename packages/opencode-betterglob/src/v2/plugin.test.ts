@@ -1,9 +1,11 @@
 import { expect, test } from 'bun:test';
 import path from 'node:path';
 import { testHost } from '@better-opencode/internal/test/host';
+import { forceRipgrep } from '@better-opencode/internal/test/workspace';
 import plugin from '../index';
 
 const { temp, registered, externalProject } = testHost(plugin);
+forceRipgrep();
 
 test('exports both entrypoints and registers the glob schema and defaults', async () => {
   expect(plugin.id).toBe('opencode-betterglob');

@@ -34,7 +34,7 @@ export type GrepOutputMode = 'content' | 'files_with_matches' | 'count';
 export type GrepSortMode = 'none' | 'path' | 'mtime';
 export type GrepSortOrder = 'asc' | 'desc';
 export type GrepMatchKind = 'match' | 'file' | 'occurrence';
-export type GrepBackend = 'rg' | 'grep';
+export type GrepBackend = 'rg' | 'bgrep' | 'grep';
 
 export interface NormalizedGrepInput {
   pattern: string;

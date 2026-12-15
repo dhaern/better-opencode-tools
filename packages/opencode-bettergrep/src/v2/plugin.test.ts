@@ -2,9 +2,11 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { testHost } from '@better-opencode/internal/test/host';
+import { forceRipgrep } from '@better-opencode/internal/test/workspace';
 import plugin from '../index';
 
 const { temp, registered, externalProject } = testHost(plugin);
+forceRipgrep();
 
 test('registers one direct tool with described JSON schema and defaults', async () => {
   const { tool, jsonSchema, parse } = await registered(temp());

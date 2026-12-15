@@ -1,6 +1,6 @@
 import { GrepAggregator, type RootHistory, sumSummaries } from './aggregate';
 import { consumeRgJsonStream } from './json-stream';
-import type { ResolvedGrepCli } from './resolver';
+import type { SearchCli } from './resolver';
 import {
   applySuccessfulStderr,
   createEmptyResult,
@@ -45,7 +45,7 @@ export function stopPartialSearch(
 export async function executeDirectMode(
   input: NormalizedGrepInput,
   signal: AbortSignal,
-  cli: ResolvedGrepCli,
+  cli: SearchCli,
   {
     plan = planRgSearch(input, cli.path),
     spawn = spawnRipgrep,
@@ -135,7 +135,9 @@ export async function executeDirectMode(
     if (!hasVisibleResults(result)) result.error = detail;
     else {
       result.truncated = true;
-      result.warnings.push(`Partial ripgrep failure: ${detail}`);
+      result.warnings.push(
+        `Partial ${cli.backend === 'bgrep' ? 'bgrep' : 'ripgrep'} failure: ${detail}`,
+      );
     }
   }
   return result;
@@ -144,7 +146,7 @@ export async function executeDirectMode(
 async function runRoot(
   input: NormalizedGrepInput,
   signal: AbortSignal,
-  cli: ResolvedGrepCli,
+  cli: SearchCli,
   invocation: RgInvocation,
   spawn: typeof spawnRipgrep,
   roots?: RootHistory,
@@ -216,7 +218,7 @@ async function runRoot(
       result.error =
         stdoutError instanceof Error
           ? stdoutError.message
-          : 'Failed to process rg output';
+          : `Failed to process ${cli.backend} output`;
     }
     return result;
   }
@@ -229,10 +231,13 @@ async function runRoot(
   )
     return result;
 
-  const detail = result.stderr || `rg exited with code ${result.exitCode}`;
+  const detail =
+    result.stderr || `${cli.backend} exited with code ${result.exitCode}`;
   if (hasVisibleResults(result)) {
     result.truncated = true;
-    result.warnings.push(`Partial ripgrep failure: ${detail}`);
+    result.warnings.push(
+      `Partial ${cli.backend === 'bgrep' ? 'bgrep' : 'ripgrep'} failure: ${detail}`,
+    );
     result.stderr = '';
   } else if (isTransientStderr(result.stderr)) {
     throw new RetryableRipgrepError(result.stderr);

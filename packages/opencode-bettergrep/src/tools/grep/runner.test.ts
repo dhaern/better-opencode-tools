@@ -15,7 +15,13 @@ import { executeDirectMode } from './direct';
 import { runRipgrep } from './runner';
 import * as runtime from './runtime';
 import { createGlobalAbortState, setAbortKind } from './runtime';
-import { createTempTracker, hasGnuGrep, inputFor } from './test-helpers';
+import {
+  createExecutionContext,
+  createTempTracker,
+  hasGnuGrep,
+  inputFor,
+} from './test-helpers';
+import { createGrepTool } from './tool';
 import type { GrepToolInput } from './types';
 
 const posix = process.platform === 'win32' ? test.skip : test;
@@ -52,6 +58,48 @@ async function withBin(dir: string, search: () => Promise<void>) {
     globalThis.fetch = fetch;
   }
 }
+
+posix(
+  'new bgrep precedes a cached rg except for PCRE2 and capped multiline context',
+  async () => {
+    const root = temps.createRepo();
+    const dir = temps.createDir();
+    const ctx = createExecutionContext(root);
+    const grep = createGrepTool(ctx as never);
+    const search = (flags = {}) =>
+      grep.execute({ pattern: 'createTool', ...flags }, ctx);
+    symlinkSync(rg, path.join(dir, 'rg'));
+    await withBin(dir, async () => {
+      expect(await search()).toMatchObject({ metadata: { backend: 'rg' } });
+      const binary = path.join(dir, 'bgrep');
+      writeFileSync(
+        binary,
+        `#!/bin/sh
+if [ "$1" = "--version" ]; then printf 'bgrep 0.1.7\\r\\n'; exit; fi
+exec ${JSON.stringify(rg)} "$@"`,
+        { mode: 0o755 },
+      );
+      expect(await search({ pcre2: true })).toMatchObject({
+        metadata: { backend: 'rg' },
+      });
+      expect(
+        await search({
+          multiline_dotall: true,
+          max_count_per_file: 1,
+          after_context: 3,
+          sort_by: 'mtime',
+        }),
+      ).toMatchObject({ metadata: { backend: 'rg' } });
+      expect(await search()).toMatchObject({
+        metadata: { backend: 'bgrep', matches: 2 },
+        output: expect.stringContaining('bgrep elapsed:'),
+      });
+      expect(await search({ sort_by: 'mtime' })).toMatchObject({
+        metadata: { backend: 'bgrep', matches: 2 },
+      });
+    });
+  },
+);
 
 posix(
   'ENOENT invalidates the memoized probe and preserves the absolute command',

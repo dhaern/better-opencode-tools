@@ -15,7 +15,7 @@ export interface GlobToolInput {
 
 export type GlobSortMode = 'mtime' | 'path' | 'none';
 export type GlobSortOrder = 'desc' | 'asc';
-export type GlobBackend = 'rg';
+export type GlobBackend = 'rg' | 'bgrep';
 
 export interface NormalizedGlobInput {
   pattern: string;

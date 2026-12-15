@@ -5,8 +5,8 @@ import { buildGrepCommand } from './fallback-command';
 import { executeMtimeMode, planDiscovery } from './mtime';
 import {
   invalidateGrepCliResolverCache,
-  type ResolvedGrepCli,
   resolveGrepCliWithAutoInstall,
+  type SearchCli,
 } from './resolver';
 import { createEmptyResult } from './result-utils';
 import { planRgSearch } from './rg-args';
@@ -20,13 +20,9 @@ import {
   sleepWithSignal,
   toErrorMessage,
 } from './runtime';
-import type {
-  GrepRunner,
-  GrepSearchResult,
-  NormalizedGrepInput,
-} from './types';
+import type { GrepSearchResult, NormalizedGrepInput } from './types';
 
-function planSearch(input: NormalizedGrepInput, cli: ResolvedGrepCli) {
+function planSearch(input: NormalizedGrepInput, cli: SearchCli) {
   if (cli.backend === 'grep') {
     return {
       kind: 'grep',
@@ -44,7 +40,11 @@ function planSearch(input: NormalizedGrepInput, cli: ResolvedGrepCli) {
   } as const;
 }
 
-export const runRipgrep: GrepRunner = async (input, signal) => {
+export async function runRipgrep(
+  input: NormalizedGrepInput,
+  signal: AbortSignal,
+  bgrep?: (signal: AbortSignal) => Promise<SearchCli | undefined>,
+): Promise<GrepSearchResult> {
   const deadline = Date.now() + input.timeoutMs;
   const abort = createGlobalAbortState(signal, input.timeoutMs);
   let plan: ReturnType<typeof planSearch> | undefined;
@@ -79,13 +79,23 @@ export const runRipgrep: GrepRunner = async (input, signal) => {
 
   try {
     result = await RUNNER_SEMAPHORE.use(async () => {
-      const cli = await resolveGrepCliWithAutoInstall(undefined, abort.signal);
+      // bgrep 0.1.7 differs on PCRE2 and multiline content with capped context.
+      const requireRg =
+        input.pcre2 ||
+        (input.outputMode === 'content' &&
+          input.multiline &&
+          input.maxCountPerFile !== undefined &&
+          input.afterContext > 0);
+      const preferred = requireRg ? undefined : await bgrep?.(abort.signal);
+      const cli =
+        preferred ??
+        (await resolveGrepCliWithAutoInstall(undefined, abort.signal));
       plan = planSearch(input, cli);
       if (plan.kind === 'grep') {
         return executeGrepFallback(
           { ...input, timeoutMs: remainingTimeout(deadline) },
           abort.signal,
-          cli,
+          plan.cli,
           plan.invocation,
         );
       }
@@ -136,7 +146,8 @@ export const runRipgrep: GrepRunner = async (input, signal) => {
     abort.cleanup();
   }
   result.retryCount = attempt;
+  if (plan?.cli.backend === 'bgrep') result.backend = 'bgrep';
   if (result.error && /\b(?:ENOENT|EACCES)\b|not available/i.test(result.error))
     invalidateGrepCliResolverCache();
   return result;
-};
+}

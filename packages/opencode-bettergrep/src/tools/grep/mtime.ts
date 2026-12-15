@@ -5,7 +5,7 @@ import {
   type RunRgOperation,
   stopPartialSearch,
 } from './direct';
-import type { ResolvedGrepCli } from './resolver';
+import type { SearchCli } from './resolver';
 import { createEmptyResult, hasVisibleResults } from './result-utils';
 import { comparePathBytes, finishResults } from './results';
 import { planRgSearch } from './rg-args';
@@ -31,7 +31,7 @@ export function planDiscovery(input: NormalizedGrepInput, binary: string) {
 export async function executeMtimeMode(
   input: NormalizedGrepInput,
   signal: AbortSignal,
-  cli: ResolvedGrepCli,
+  cli: SearchCli,
   plan = planDiscovery(input, cli.path),
   deadline = Date.now() + input.timeoutMs,
   withRetry?: RunRgOperation,
@@ -121,8 +121,11 @@ export async function executeMtimeMode(
           ? 'mtime-sort'
           : undefined,
   };
-  // Discovery reports its backend; replay leaves the tool's default in effect.
-  if (input.outputMode === 'files_with_matches' || result.partialPhase)
+  if (
+    cli.backend === 'bgrep' ||
+    input.outputMode === 'files_with_matches' ||
+    result.partialPhase
+  )
     result.backend = discovery.backend;
   if (input.outputMode === 'files_with_matches') {
     if (interruptedList)

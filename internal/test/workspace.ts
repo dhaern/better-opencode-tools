@@ -1,5 +1,6 @@
-import { afterEach, mock } from 'bun:test';
+import { afterEach, beforeEach, mock } from 'bun:test';
 import {
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -8,6 +9,23 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+
+export function forceRipgrep() {
+  const { PATH } = process.env;
+  if (!Bun.which('bgrep')) return;
+  const { createDir } = createTempTracker();
+  beforeEach(() => {
+    const dir = createDir();
+    for (const name of ['rg', 'node']) {
+      const binary = Bun.which(name);
+      if (binary) copyFileSync(binary, path.join(dir, path.basename(binary)));
+    }
+    process.env.PATH = dir;
+  });
+  afterEach(() => {
+    process.env.PATH = PATH;
+  });
+}
 
 const example = {
   'src/example.ts': `import { createTool } from './tool';

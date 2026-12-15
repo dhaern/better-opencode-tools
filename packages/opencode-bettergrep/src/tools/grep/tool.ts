@@ -3,11 +3,13 @@ import {
   resolveOpenCodeEffect,
 } from '@better-opencode/internal/host/effects';
 import { createPathExpander } from '@better-opencode/internal/host/paths';
+import { createBgrep } from '@better-opencode/internal/rg/bgrep';
 import {
   type PluginInput,
   type ToolDefinition,
   tool,
 } from '@opencode-ai/plugin';
+import { probeExecutable } from './cli-probe';
 import { GREP_DESCRIPTION, GREP_TOOL_ID } from './constants';
 import { formatGrepResult } from './format';
 import {
@@ -165,7 +167,11 @@ export function createGrepTool(
   pluginCtx: PluginInput,
   options: CreateGrepToolOptions = {},
 ): ToolDefinition {
-  const run = options.run ?? runRipgrep;
+  const bgrep = createBgrep((file, signal) =>
+    probeExecutable(file, ['--version'], signal),
+  );
+  const run: GrepRunner =
+    options.run ?? ((input, signal) => runRipgrep(input, signal, bgrep));
   const argsSchema = grepArgsSchema as Parameters<typeof tool>[0]['args'];
 
   return tool({

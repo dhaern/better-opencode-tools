@@ -3,6 +3,7 @@ import {
   containsPath,
   createPathExpander,
 } from '@better-opencode/internal/host/paths';
+import { createBgrep } from '@better-opencode/internal/rg/bgrep';
 import {
   type PluginInput,
   type ToolDefinition,
@@ -12,7 +13,11 @@ import { raceSignal } from '../../utils/abort';
 import { GLOB_DESCRIPTION, GLOB_TOOL_ID } from './constants';
 import { formatGlobResult } from './format';
 import { normalizeGlobInputAsync, resolveGlobScope } from './normalize';
-import { type ResolvedGlobCli, resolveGlobCliAsync } from './resolver';
+import {
+  probeBgrep,
+  type ResolvedGlobCli,
+  resolveGlobCliAsync,
+} from './resolver';
 import { runRipgrep } from './runner';
 import { globArgsSchema } from './schema';
 import {
@@ -44,9 +49,10 @@ export function createGlobTool(
   options: CreateGlobToolOptions = {},
 ): ToolDefinition {
   const run = options.run ?? runRipgrep;
+  const bgrep = createBgrep(probeBgrep);
   const resolveCli =
     options.resolveCli ??
-    ((signal?: AbortSignal) => resolveGlobCliAsync(undefined, signal));
+    ((signal?: AbortSignal) => resolveGlobCliAsync(undefined, signal, bgrep));
   return tool({
     description: GLOB_DESCRIPTION,
     args: globArgsSchema,

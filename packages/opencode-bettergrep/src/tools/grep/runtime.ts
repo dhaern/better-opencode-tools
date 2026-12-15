@@ -316,6 +316,7 @@ export function createFriendlySpawnError(
   const message = toErrorMessage(error);
 
   if (code === 'ENOENT' || /not found|enoent/i.test(message)) {
+    if (cli?.backend === 'bgrep') return 'bgrep is not available.';
     if (cli?.backend === 'grep' || cli?.path === GREP_BINARY) {
       return `${GREP_BINARY} is not available. ripgrep was unavailable or auto-install failed, and GNU grep could not be executed.`;
     }

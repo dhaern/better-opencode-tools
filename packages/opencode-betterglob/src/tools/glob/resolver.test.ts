@@ -26,7 +26,8 @@ import {
   getRipgrepCacheDir,
   getRipgrepMetadataPath,
 } from './rg-cache';
-import { createTempTracker } from './test-helpers';
+import { createExecutionContext, createTempTracker } from './test-helpers';
+import { createGlobTool } from './tool';
 
 const { createDir: temp } = createTempTracker();
 const posix = process.platform === 'win32' ? test.skip : test;
@@ -60,6 +61,24 @@ const executable = (path: string, body: string) =>
   writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
 const counter = (path: string) => `printf x >> '${path}'\necho ripgrep`;
 const probes = (path: string) => readFileSync(path, 'utf8').length;
+
+posix(
+  'bgrep needs neither the probe supervisor nor install_ripgrep',
+  async () => {
+    const dir = temp();
+    process.env.PATH = process.env.XDG_CACHE_HOME = dir;
+    executable(
+      join(dir, 'bgrep'),
+      `if [ "$1" = "--version" ]; then echo 'bgrep 0.1.7'; else printf 'sample.ts\\0'; fi`,
+    );
+    const ctx = createExecutionContext(dir);
+    const tool = createGlobTool(ctx as never);
+    expect(await tool.execute({ pattern: '*.ts' }, ctx)).toMatchObject({
+      metadata: { backend: 'bgrep', count: 1 },
+    });
+    expect(ctx.ask.mock.calls.map(([ask]) => ask.permission)).toEqual(['glob']);
+  },
+);
 
 test('infrastructure errors never become absence, fallback installs or ordinary diagnostics', async () => {
   const failure = new CleanupUnconfirmedError('supervisor died');
