@@ -1,8 +1,8 @@
 import { statSync } from 'node:fs';
 import { delimiter, resolve } from 'node:path';
+import { bgrepName } from './bgrep-release';
 
 const windows = process.platform === 'win32';
-export const bgrepName = windows ? 'bgrep.exe' : 'bgrep';
 
 function stamp(file: string) {
   try {
