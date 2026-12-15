@@ -7,7 +7,12 @@ import {
   createEmptyResult,
   hasVisibleResults,
 } from './result-utils';
-import { collectFileEntries, finishResults, sortFiles } from './results';
+import {
+  collectFileEntries,
+  finishResults,
+  sortFiles,
+  stabilizeFileOrder,
+} from './results';
 import {
   classifySpawnError,
   isTimedOutAbort,
@@ -109,5 +114,5 @@ export async function executeGrepFallback(
   ) {
     result.error = result.stderr || `grep exited with code ${result.exitCode}`;
   }
-  return result;
+  return stabilizeFileOrder(input, result);
 }

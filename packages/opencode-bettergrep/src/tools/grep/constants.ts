@@ -13,7 +13,7 @@ Usage:
 export const DEFAULT_GREP_TIMEOUT_MS = 80_000;
 export const MAX_GREP_TIMEOUT_MS = 140_000;
 
-export const DEFAULT_GREP_LIMIT = 500;
+export const DEFAULT_GREP_LIMIT = 300;
 export const MAX_GREP_LIMIT = 5_000;
 export const MAX_MTIME_DISCOVERY_FILES = 5_000;
 

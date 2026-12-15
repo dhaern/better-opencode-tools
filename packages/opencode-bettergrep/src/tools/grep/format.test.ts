@@ -106,13 +106,39 @@ test('partial content keeps its body and escapes headers and diagnostics', () =>
   expect(output).toContain('Pattern: create\\nTool\\t\\x1b');
   expect(output).toContain('Include: weird\\x07*.ts');
   expect(output).toContain('src/example.ts');
-  expect(output).toContain('Stopped after collecting 1 match');
+  expect(output).toContain(
+    'Limit reached (1 match); more may exist. Narrow the search or raise max_results.',
+  );
   expect(output).toContain('Retried 1 transient failure.');
   expect(output).toContain('Partial error: partial\\rerror');
   expect(output).toContain('warn\\nline\nstderr\\tline');
   expect(output).not.toContain('rg elapsed:');
   expect(output).not.toContain('grep search failed.');
 });
+
+test.each([
+  ['content', undefined, 300, 'matches', ' or raise max_results'],
+  ['files_with_matches', undefined, 300, 'files', ' or raise max_results'],
+  ['count', undefined, 300, 'files', ' or raise max_results'],
+  ['content', 5000, 5000, 'matches', ''],
+] as const)(
+  'puts the %s limit notice between the summary and body',
+  (output_mode, max_results, budget, unit, hint) => {
+    const input = inputFor(cwd, { output_mode, max_results });
+    const { files, totalFiles, totalMatches } = buildResult(cwd);
+    const output = formatGrepResult(input, {
+      ...createEmptyResult(input),
+      files,
+      totalFiles,
+      totalMatches,
+      limitReached: true,
+    });
+    const note = `Limit reached (${budget} ${unit}); more may exist. Narrow the search${hint}.`;
+    expect(output.split('\n\n')[1]).toMatch(/^Found .+\.\nLimit reached /);
+    expect(output).toContain(`\n${note}\n\n`);
+    expect(output.split(note)).toHaveLength(2);
+  },
+);
 
 test('file summaries and Windows separators survive escaping', () => {
   const input = inputFor(cwd, { output_mode: 'files_with_matches' });

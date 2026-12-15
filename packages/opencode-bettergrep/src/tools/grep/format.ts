@@ -1,4 +1,4 @@
-import { MAX_LINE_LENGTH } from './constants';
+import { MAX_GREP_LIMIT, MAX_LINE_LENGTH } from './constants';
 import {
   escapeControlChars,
   escapeControlCharsPreservingNewlines,
@@ -30,15 +30,16 @@ export function buildPrimarySummary(result: GrepSearchResult): string {
   }
 }
 
-export function buildLimitNote(
-  input: NormalizedGrepInput,
-  result: GrepSearchResult,
-): string {
-  if (result.matchKind === 'file' || result.outputMode === 'count') {
-    return `Stopped after collecting ${input.maxResults} matching ${pluralize(input.maxResults, 'file')} (global limit).`;
-  }
-
-  return `Stopped after collecting ${input.maxResults} ${pluralize(input.maxResults, 'match')} (global limit).`;
+function buildLimitNote({
+  maxResults,
+  outputMode,
+}: NormalizedGrepInput): string {
+  const unit = pluralize(
+    maxResults,
+    outputMode === 'content' ? 'match' : 'file',
+  );
+  const hint = maxResults === MAX_GREP_LIMIT ? '' : ' or raise max_results';
+  return `Limit reached (${maxResults} ${unit}); more may exist. Narrow the search${hint}.`;
 }
 
 function formatLine(
@@ -91,7 +92,6 @@ function appendBody(
   mode: NormalizedGrepInput['outputMode'],
   result: GrepSearchResult,
 ): void {
-  lines.push('', buildPrimarySummary(result), '');
   for (const [index, file] of result.files.entries()) {
     const name = escapeControlChars(file.file);
     if (mode === 'content' && index > 0) lines.push('');
@@ -174,14 +174,15 @@ export function formatGrepResult(
     appendSearchHeader(lines, input);
   } else {
     appendSearchHeader(lines, input);
+    lines.push('', buildPrimarySummary(result));
+  }
+  if (result.limitReached) lines.push(buildLimitNote(input));
+  if (result.totalMatches > 0) {
+    lines.push('');
     appendBody(lines, input.outputMode, result);
   }
 
   const notes: string[] = [];
-
-  if (result.limitReached) {
-    notes.push(buildLimitNote(input, result));
-  }
 
   if (result.timedOut) {
     notes.push(
