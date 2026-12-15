@@ -1,13 +1,47 @@
-import { afterEach, mock } from 'bun:test';
+import { afterAll, afterEach, beforeAll, mock } from 'bun:test';
+import { hash } from 'node:crypto';
 import {
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+
+export function forceRipgrep() {
+  const { PATH } = process.env;
+  if (!Bun.which('bgrep')) return;
+  let dir: string;
+  beforeAll(() => {
+    dir = mkdtempSync(path.join(tmpdir(), 'rg-only-'));
+    const link = process.platform === 'win32' ? copyFileSync : symlinkSync;
+    for (const name of ['rg', 'node']) {
+      const binary = Bun.which(name);
+      if (binary) link(binary, path.join(dir, path.basename(binary)));
+    }
+    process.env.PATH = dir;
+  });
+  afterAll(() => {
+    process.env.PATH = PATH;
+    rmSync(dir, { recursive: true, force: true });
+  });
+}
+
+export const executable = (file: string, body: string) =>
+  writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+
+export function writeTestMetadata(meta: string, file: string, version: string) {
+  const assetName = `${path.basename(file)}.tar.gz`;
+  const archiveSha256 = 'a'.repeat(64);
+  const binarySha256 = hash('sha256', readFileSync(file));
+  const data = { version, assetName, archiveSha256, binarySha256 };
+  writeFileSync(meta, JSON.stringify(data));
+}
 
 const example = {
   'src/example.ts': `import { createTool } from './tool';

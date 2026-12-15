@@ -1,6 +1,6 @@
 import { GrepAggregator, type RootHistory, sumSummaries } from './aggregate';
 import { consumeRgJsonStream } from './json-stream';
-import type { ResolvedGrepCli } from './resolver';
+import type { SearchCli } from './resolver';
 import {
   applySuccessfulStderr,
   createEmptyResult,
@@ -30,6 +30,12 @@ export type RunRgOperation = (
   run: (timeoutMs: number) => Promise<GrepSearchResult>,
 ) => Promise<GrepSearchResult>;
 
+function warnPartial(result: GrepSearchResult, cli: SearchCli, detail: string) {
+  const engine = cli.backend === 'bgrep' ? 'bgrep' : 'ripgrep';
+  result.truncated = true;
+  result.warnings.push(`Partial ${engine} failure: ${detail}`);
+}
+
 export function stopPartialSearch(
   result: GrepSearchResult,
   signal: AbortSignal,
@@ -45,7 +51,7 @@ export function stopPartialSearch(
 export async function executeDirectMode(
   input: NormalizedGrepInput,
   signal: AbortSignal,
-  cli: ResolvedGrepCli,
+  cli: SearchCli,
   {
     plan = planRgSearch(input, cli.path),
     spawn = spawnRipgrep,
@@ -133,10 +139,7 @@ export async function executeDirectMode(
     if (result.error && !hasVisibleResults(result)) failures.add(result.error);
     const detail = [...failures].join('\n');
     if (!hasVisibleResults(result)) result.error = detail;
-    else {
-      result.truncated = true;
-      result.warnings.push(`Partial ripgrep failure: ${detail}`);
-    }
+    else warnPartial(result, cli, detail);
   }
   return result;
 }
@@ -144,7 +147,7 @@ export async function executeDirectMode(
 async function runRoot(
   input: NormalizedGrepInput,
   signal: AbortSignal,
-  cli: ResolvedGrepCli,
+  cli: SearchCli,
   invocation: RgInvocation,
   spawn: typeof spawnRipgrep,
   roots?: RootHistory,
@@ -216,7 +219,7 @@ async function runRoot(
       result.error =
         stdoutError instanceof Error
           ? stdoutError.message
-          : 'Failed to process rg output';
+          : `Failed to process ${cli.backend} output`;
     }
     return result;
   }
@@ -229,10 +232,10 @@ async function runRoot(
   )
     return result;
 
-  const detail = result.stderr || `rg exited with code ${result.exitCode}`;
+  const detail =
+    result.stderr || `${cli.backend} exited with code ${result.exitCode}`;
   if (hasVisibleResults(result)) {
-    result.truncated = true;
-    result.warnings.push(`Partial ripgrep failure: ${detail}`);
+    warnPartial(result, cli, detail);
     result.stderr = '';
   } else if (isTransientStderr(result.stderr)) {
     throw new RetryableRipgrepError(result.stderr);

@@ -13,7 +13,7 @@ Each plugin is published on its own. Install only the ones you want.
 
 | Plugin | Replaces | What it does |
 | --- | --- | --- |
-| [`opencode-betterglob`](./packages/opencode-betterglob) | `glob` | File discovery on top of `rg --files`, with a default limit of 500 paths, mtime or path sorting and a hard deadline. |
+| [`opencode-betterglob`](./packages/opencode-betterglob) | `glob` | File discovery with `bgrep --files` or `rg --files`, a default limit of 500 paths, mtime or path sorting and a hard deadline. |
 | [`opencode-bettergrep`](./packages/opencode-bettergrep) | `grep` | Content search across files and directories, with root-relative ripgrep filters and a GNU grep fallback. |
 | [`opencode-betterread`](./packages/opencode-betterread) | `read` | Text, directories, notebooks, images, PDFs, audio, video and virtual skills on supported hosts. Local reads use the [configured output budget](#%EF%B8%8F-output-budget). |
 
@@ -26,7 +26,7 @@ Each plugin is published on its own. Install only the ones you want.
   `include: "src/*.ts"` to search each directory's `src` folder. All roots
   share one result limit and deadline.
 - Every search process has a deadline and is killed on timeout or cancellation.
-  `glob` launches `rg` directly in its own process group on POSIX and signals
+  `glob` launches the search directly in its own process group on POSIX and signals
   the group: SIGTERM on the first path beyond the limit, SIGKILL after 250 ms
   if it has not closed.
 - `grep` breaks mtime ties by raw path bytes. `read` sorts directory entries
@@ -38,6 +38,29 @@ Each plugin is published on its own. Install only the ones you want.
 - All three plugins load `effect` only when needed. `glob` also defers loading
   `which` and `proper-lockfile`. Cold start of `read` dropped from about
   260 ms to about 70 ms.
+
+## Search engines
+
+From 2.1.0, `grep` and `glob` prefer [bgrep](https://blood-lang.org/bgrep)
+when they find a working `bgrep` (`bgrep.exe` on Windows) on `PATH`. Otherwise
+they use ripgrep, with the usual managed installation if needed. `glob` asks
+for `install_ripgrep` before downloading rg. `grep` can fall back to GNU grep.
+The `backend` metadata identifies the engine that ran.
+
+Each plugin checks blood-lang.org for updates in the background the first time
+it selects bgrep. It verifies the release checksums and executable version
+before saving a newer copy in its own cache. Searches never wait for an update.
+Your installation stays unchanged. Removing bgrep from `PATH` disables both
+the cached copy and update checks.
+
+`grep` uses ripgrep for `pcre2: true` and for multiline content searches that
+combine `max_count_per_file` with trailing context.
+See [blood#17](https://github.com/anomalyco/blood/issues/17) for the differences in bgrep 0.1.7.
+
+For an explicitly named binary file, the plugin passes `--no-mmap`. With this
+flag, rg 16.0.0 treats NUL bytes as line breaks. bgrep 0.1.7 returns the result
+rg gives with memory mapping, so line numbers and snippets can differ.
+In `glob`, files with identical modification times may appear in a different order.
 
 ## ⏱️ Benchmark against the built-in tools
 
@@ -68,9 +91,9 @@ How it was measured:
   and matches. `glob **/*` is left out: the built-in passes `--glob=**/*` to rg,
   which lets five ignored files through. `read` uses each side's default budget
   of 2,000 lines or 50 KiB, so output sizes are close but not identical.
-- The bgrep column swaps ripgrep for [bgrep](https://blood-lang.org/bgrep) 0.1.7,
-  whose `--json` and `--files` output matched rg's. It needs a local change to
-  the plugins' version check, so the published packages don't use bgrep.
+- The bgrep column used bgrep 0.1.7 with a local patch to the 2.0.0 plugins'
+  version check. The measured searches matched rg's `--json` and `--files`
+  results. Version 2.1.0 supports bgrep without that patch.
 
 ### `read`
 
@@ -145,7 +168,8 @@ real session.
 
 ## 🚀 Install
 
-On Bun hosts on Linux and macOS, `opencode-betterglob` requires `node` on `PATH`.
+On Bun hosts on Linux and macOS, `opencode-betterglob` needs `node` on `PATH`
+to validate or install ripgrep.
 
 ```bash
 npm install opencode-betterglob opencode-bettergrep opencode-betterread
@@ -233,8 +257,7 @@ listed in each package's README.
   instruction resolver.
 - If several plugins register the same tool ID, OpenCode's plugin load order
   decides which one wins.
-- The first search may download a managed ripgrep binary when none is on `PATH`,
-  so it needs network access once.
+- Downloading a managed ripgrep binary requires network access.
 - The plugins replace the agent-facing tool calls only. They do not patch OpenCode
   internals.
 

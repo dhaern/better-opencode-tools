@@ -3,12 +3,16 @@ import {
   resolveOpenCodeEffect,
 } from '@better-opencode/internal/host/effects';
 import { createPathExpander } from '@better-opencode/internal/host/paths';
+import { createBgrep } from '@better-opencode/internal/rg/bgrep';
 import {
   type PluginInput,
   type ToolDefinition,
   tool,
 } from '@opencode-ai/plugin';
+import { extractZip } from '../../utils/zip-extractor';
+import { probeExecutable } from './cli-probe';
 import { GREP_DESCRIPTION, GREP_TOOL_ID } from './constants';
+import { extractTarGz } from './downloader';
 import { formatGrepResult } from './format';
 import {
   DEFAULT_OUTPUT_MODE,
@@ -20,6 +24,7 @@ import {
   askExternalDirectoryPermissions,
   collectExternalSymlinkDestinations,
 } from './permissions';
+import { acquireInstallLock, computeSha256Async } from './rg-cache';
 import { runRipgrep } from './runner';
 import { grepArgsSchema } from './schema';
 import type {
@@ -165,7 +170,24 @@ export function createGrepTool(
   pluginCtx: PluginInput,
   options: CreateGrepToolOptions = {},
 ): ToolDefinition {
-  const run = options.run ?? runRipgrep;
+  const bgrep = createBgrep(
+    'grep',
+    (file, signal) => probeExecutable(file, ['--version'], signal),
+    {
+      extract: process.platform === 'win32' ? extractZip : extractTarGz,
+      hash: computeSha256Async,
+      async lock(dir, publish) {
+        const release = await acquireInstallLock(undefined, dir);
+        try {
+          return await publish();
+        } finally {
+          release();
+        }
+      },
+    },
+  );
+  const run: GrepRunner =
+    options.run ?? ((input, signal) => runRipgrep(input, signal, bgrep));
   const argsSchema = grepArgsSchema as Parameters<typeof tool>[0]['args'];
 
   return tool({

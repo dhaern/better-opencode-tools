@@ -72,6 +72,7 @@ export function resultMetadata(
 ): Record<string, unknown> {
   return {
     ...baseMetadata(args, input),
+    backend: result.backend,
     count: result.count,
     truncated: result.truncated,
     // The host overwrites `truncated`; this is the plugin's result flag.

@@ -1,12 +1,14 @@
+import { raceWithAbort } from './cli-probe';
 import { DEFAULT_GREP_RETRY_COUNT, RG_BINARY } from './constants';
 import { executeDirectMode, type RunRgOperation } from './direct';
 import { executeGrepFallback } from './fallback';
 import { buildGrepCommand } from './fallback-command';
 import { executeMtimeMode, planDiscovery } from './mtime';
 import {
+  type BgrepCli,
   invalidateGrepCliResolverCache,
-  type ResolvedGrepCli,
   resolveGrepCliWithAutoInstall,
+  type SearchCli,
 } from './resolver';
 import { createEmptyResult } from './result-utils';
 import { planRgSearch } from './rg-args';
@@ -20,13 +22,9 @@ import {
   sleepWithSignal,
   toErrorMessage,
 } from './runtime';
-import type {
-  GrepRunner,
-  GrepSearchResult,
-  NormalizedGrepInput,
-} from './types';
+import type { GrepSearchResult, NormalizedGrepInput } from './types';
 
-function planSearch(input: NormalizedGrepInput, cli: ResolvedGrepCli) {
+function planSearch(input: NormalizedGrepInput, cli: SearchCli) {
   if (cli.backend === 'grep') {
     return {
       kind: 'grep',
@@ -44,7 +42,11 @@ function planSearch(input: NormalizedGrepInput, cli: ResolvedGrepCli) {
   } as const;
 }
 
-export const runRipgrep: GrepRunner = async (input, signal) => {
+export async function runRipgrep(
+  input: NormalizedGrepInput,
+  signal: AbortSignal,
+  bgrep?: (signal: AbortSignal) => Promise<BgrepCli | undefined>,
+): Promise<GrepSearchResult> {
   const deadline = Date.now() + input.timeoutMs;
   const abort = createGlobalAbortState(signal, input.timeoutMs);
   let plan: ReturnType<typeof planSearch> | undefined;
@@ -79,20 +81,30 @@ export const runRipgrep: GrepRunner = async (input, signal) => {
 
   try {
     result = await RUNNER_SEMAPHORE.use(async () => {
-      const cli = await resolveGrepCliWithAutoInstall(undefined, abort.signal);
+      // bgrep 0.1.7 differs on PCRE2 and multiline content with capped context.
+      const requireRg =
+        input.pcre2 ||
+        (input.outputMode === 'content' &&
+          input.multiline &&
+          input.maxCountPerFile !== undefined &&
+          input.afterContext > 0);
+      const { signal } = abort;
+      let cli: SearchCli | undefined;
+      if (!requireRg && bgrep) cli = await raceWithAbort(bgrep(signal), signal);
+      cli ??= await resolveGrepCliWithAutoInstall(undefined, signal);
       plan = planSearch(input, cli);
       if (plan.kind === 'grep') {
         return executeGrepFallback(
           { ...input, timeoutMs: remainingTimeout(deadline) },
-          abort.signal,
-          cli,
+          signal,
+          plan.cli,
           plan.invocation,
         );
       }
 
       return plan.kind === 'mtime'
-        ? executeMtimeMode(input, abort.signal, cli, plan, deadline, withRetry)
-        : executeDirectMode(input, abort.signal, cli, {
+        ? executeMtimeMode(input, signal, cli, plan, deadline, withRetry)
+        : executeDirectMode(input, signal, cli, {
             plan,
             deadline,
             withRetry,
@@ -136,7 +148,8 @@ export const runRipgrep: GrepRunner = async (input, signal) => {
     abort.cleanup();
   }
   result.retryCount = attempt;
+  if (plan?.cli.backend === 'bgrep') result.backend = 'bgrep';
   if (result.error && /\b(?:ENOENT|EACCES)\b|not available/i.test(result.error))
     invalidateGrepCliResolverCache();
   return result;
-};
+}

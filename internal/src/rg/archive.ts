@@ -1,7 +1,15 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { chmod, mkdir, readdir, rename, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import {
+  chmod,
+  lstat,
+  mkdir,
+  readdir,
+  rename,
+  rm,
+  stat,
+} from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import {
@@ -26,8 +34,12 @@ export async function downloadArchive(
   file: string,
   signal?: AbortSignal,
   maxBytes?: number,
+  expectedBytes?: number,
 ): Promise<string> {
-  const response = await fetch(url, { redirect: 'follow', signal });
+  const response = await fetch(url, {
+    redirect: expectedBytes ? 'error' : 'follow',
+    signal,
+  });
   if (!response.ok)
     throw new Error(
       `Failed to download ripgrep archive: HTTP ${response.status} ${response.statusText}`,
@@ -59,6 +71,8 @@ export async function downloadArchive(
       createWriteStream(file),
       { signal },
     );
+    if (expectedBytes !== undefined && received !== expectedBytes)
+      throw new Error('Archive size does not match the release manifest.');
     return hash.digest('hex');
   } catch (error) {
     await rm(file, { force: true }).catch(() => undefined);
@@ -105,17 +119,54 @@ export interface StagedBinary extends InstalledRipgrepMetadata {
   staged: string;
 }
 
-interface InstallOptions {
+// Only lock holders remove abandoned attempts. Never follow a staging symlink.
+export async function cleanupInstallOrphans(
+  dir: string,
+  signal?: AbortSignal,
+  metadata?: { path: string; staleMs: number },
+) {
+  const prefix = metadata && `${basename(metadata.path)}.tmp`;
+  const now = Date.now();
+  for (const entry of await readdir(dir)) {
+    signal?.throwIfAborted();
+    const install = /^\.install-\d+-[0-9a-z]{1,6}$/.test(entry);
+    const orphan = join(dir, entry);
+    try {
+      if (install) {
+        const info = await lstat(orphan);
+        if (info.isDirectory() && info.mtimeMs <= now - 24 * 60 * 60 * 1000)
+          await rm(orphan, { recursive: true, force: true });
+      } else if (
+        metadata &&
+        prefix &&
+        (entry === prefix ||
+          (entry.startsWith(`${prefix}-`) &&
+            /^[0-9a-f-]{36}$/.test(entry.slice(prefix.length + 1)))) &&
+        (await stat(orphan)).mtimeMs <= now - metadata.staleMs
+      ) {
+        await rm(orphan, { force: true });
+      }
+    } catch {
+      // Another cleanup may already have removed this attempt.
+    }
+  }
+}
+
+export interface ArchiveIO {
   extract: (
     archive: string,
     dir: string,
     signal?: AbortSignal,
   ) => Promise<void>;
-  validate: (file: string, signal?: AbortSignal) => Promise<void>;
   hash: (file: string, signal?: AbortSignal) => Promise<string>;
-  publish: (input: StagedBinary, signal?: AbortSignal) => Promise<string>;
   maxArchiveBytes?: number;
   maxEntries?: number;
+}
+
+interface InstallOptions extends ArchiveIO {
+  validate: (file: string, signal?: AbortSignal) => Promise<void>;
+  publish: (input: StagedBinary, signal?: AbortSignal) => Promise<string>;
+  destination?: { dir: string; binary: string; metadata: string; size: number };
 }
 
 export async function installRelease(
@@ -124,13 +175,17 @@ export async function installRelease(
   options: InstallOptions,
   signal?: AbortSignal,
 ): Promise<string> {
-  const dir = cacheDir(tool);
-  const binary = binaryName();
+  const dest = options.destination;
+  const dir = dest?.dir ?? cacheDir(tool);
+  const binary = dest?.binary ?? binaryName();
   const tmp = join(
     dir,
     `.install-${Date.now()}-${randomBytes(3).toString('hex')}`,
   );
-  const archive = join(tmp, `ripgrep.${release.extension}`);
+  const archive = join(
+    tmp,
+    `${dest?.binary ?? 'ripgrep'}.${release.extension}`,
+  );
   const extract = join(tmp, 'extract');
   const staged = join(tmp, binary);
   const { version, assetName, archiveSha256 } = release;
@@ -145,6 +200,7 @@ export async function installRelease(
       archive,
       signal,
       options.maxArchiveBytes,
+      dest?.size,
     );
     signal?.throwIfAborted();
     if (digest !== archiveSha256)
@@ -170,7 +226,7 @@ export async function installRelease(
       {
         dir,
         final: join(dir, binary),
-        metadata: metadataPath(dir),
+        metadata: dest?.metadata ?? metadataPath(dir),
         staged,
         version,
         assetName,

@@ -6,6 +6,7 @@ import { logAsync } from '../../utils/logger';
 import {
   ensureSupervisorRuntime,
   isMissingExecutableError,
+  runProcess,
 } from '../../utils/process-output';
 import { isSupervisorError } from '../../utils/process-supervisor';
 import { validatedStamps } from '../../utils/stamped-probe';
@@ -18,10 +19,16 @@ import {
   probeRipgrepVersion,
 } from './rg-cache';
 
+type PreferredResolver = (
+  signal?: AbortSignal,
+) => Promise<ResolvedGlobCli | undefined>;
+
 export interface ResolvedGlobCli {
   path: string;
-  backend: 'rg';
-  source: 'system-rg' | 'managed-rg' | 'missing-rg';
+  backend: 'rg' | 'bgrep';
+  source: `${'system' | 'managed'}-${'rg' | 'bgrep'}` | 'missing-rg';
+  current?: () => boolean;
+  refresh?: PreferredResolver;
   stamp?: string;
 }
 
@@ -49,6 +56,18 @@ interface GlobResolverDependencies {
 const installs = createInstallFlight(installWithDiagnostics, race);
 const PROBE_TIMEOUT_MS = 5_000;
 const DEFAULT_DEPS: GlobResolverDependencies = {};
+
+export async function probeBgrep(file: string, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(PROBE_TIMEOUT_MS);
+  const result = await runProcess(
+    [file, '--version'],
+    { killProcessGroup: false, killGraceMs: 250, postCloseDrainMs: 250 },
+    signal ? AbortSignal.any([signal, timeout]) : timeout,
+  );
+  return result.aborted || timeout.aborted
+    ? { exitCode: 1, stdout: '' }
+    : result;
+}
 
 async function defaultFindExecutableAsync(
   name: string,
@@ -94,11 +113,14 @@ async function defaultValidateExecutableAsync(
 export async function resolveGlobCliAsync(
   deps: GlobResolverDependencies = DEFAULT_DEPS,
   signal?: AbortSignal,
+  bgrep?: PreferredResolver,
 ): Promise<ResolvedGlobCli> {
   if (signal?.aborted) {
     throw new AbortWaitError();
   }
 
+  const preferred = bgrep && (await bgrep(signal));
+  if (preferred) return { ...preferred, refresh: bgrep };
   const find = deps.findExecutableAsync ?? defaultFindExecutableAsync;
   const validate =
     deps.validateExecutableAsync ?? defaultValidateExecutableAsync;
@@ -202,6 +224,7 @@ export async function resolveGlobCliWithAutoInstall(
   }
 
   const cli = options.candidate;
+  if (cli?.current?.()) return cli;
   if (cli?.stamp && cli.source !== 'missing-rg') {
     const stamp =
       cli.source === 'system-rg'
@@ -210,7 +233,7 @@ export async function resolveGlobCliWithAutoInstall(
     if (signal?.aborted) throw new AbortWaitError();
     if (stamp === cli.stamp) return cli;
   }
-  const current = await resolveGlobCliAsync(deps, signal);
+  const current = await resolveGlobCliAsync(deps, signal, cli?.refresh);
   if (current.source !== 'missing-rg') return current;
 
   // The install_ripgrep permission is asked once per execution by the tool.

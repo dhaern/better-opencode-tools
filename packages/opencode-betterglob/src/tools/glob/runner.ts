@@ -71,6 +71,7 @@ async function collectSearch(
   search: ManagedSearch,
   deps: RunnerDeps,
   command: string[],
+  backend: GlobSearchResult['backend'],
 ): Promise<GlobSearchResult> {
   const interrupted = Promise.withResolvers<keyof typeof interruptCode>();
   let stoppedAt: number | undefined;
@@ -118,14 +119,14 @@ async function collectSearch(
     if (!exit)
       error = 'Search cleanup unconfirmed: cleanup wait deadline exceeded';
     else if (!early && !error) {
-      if (exit.signal) error = `rg terminated by signal ${exit.signal}`;
+      if (exit.signal) error = `${backend} terminated by signal ${exit.signal}`;
       else if (!partial && exitCode !== 0 && exitCode !== 1)
-        error = err.trim() || `rg exited with code ${exitCode}`;
+        error = err.trim() || `${backend} exited with code ${exitCode}`;
     }
     return {
       files,
       count: files.length,
-      backend: 'rg',
+      backend,
       command,
       cwd: input.searchPath,
       truncated: stdout.overflowed(),
@@ -152,17 +153,18 @@ export function createRipgrepRunner(
     const clock = prepared?.clock ?? new AutoClock(input.timeoutMs, abort);
     const { signal } = clock;
     const command = buildRgCommand(input);
+    let backend = prepared?.cli.backend ?? 'rg';
     try {
       signal.throwIfAborted();
-      command[0] = await raceSignal(
-        deps
-          .resolve(undefined, signal, {
-            candidate: prepared?.cli,
-            allowAutoInstall: input.allowAutoInstall === true,
-          })
-          .then((cli) => cli.path),
+      const cli = await raceSignal(
+        deps.resolve(undefined, signal, {
+          candidate: prepared?.cli,
+          allowAutoInstall: input.allowAutoInstall === true,
+        }),
         signal,
       );
+      command[0] = cli.path;
+      backend = cli.backend;
       signal.throwIfAborted();
       const search = deps.spawn(command[0], command.slice(1), {
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -170,14 +172,14 @@ export function createRipgrepRunner(
         killGraceMs: deps.killGraceMs,
         postExitDrainMs: deps.postExitDrainMs,
       });
-      return await collectSearch(input, signal, search, deps, command);
+      return await collectSearch(input, signal, search, deps, command, backend);
     } catch (error) {
       const stopped = signal.aborted || error instanceof AbortWaitError;
       const why = stopped ? reason(signal) : undefined;
       return {
         files: [],
         count: 0,
-        backend: 'rg',
+        backend,
         command,
         cwd: input.searchPath,
         stderr: '',

@@ -21,8 +21,8 @@ const INSTALL_LOCK_STALE_MS = 10 * 60_000;
 export const getRipgrepCacheDir = () => cacheDir('grep');
 export const getRipgrepMetadataPath = () => metadataPath(getRipgrepCacheDir());
 export const getRipgrepBinaryName: () => string = binaryName;
-const getRipgrepInstallLockPath = () =>
-  join(getRipgrepCacheDir(), '.ripgrep-install.lock');
+const getRipgrepInstallLockPath = (dir = getRipgrepCacheDir()) =>
+  join(dir, '.ripgrep-install.lock');
 
 function installedBinaryCandidate(): string | null {
   if (existsSync(getRipgrepInstallLockPath())) return null;
@@ -155,9 +155,9 @@ export async function getInstalledRipgrepPathAsync(
 
 export async function acquireInstallLock(
   signal?: AbortSignal,
+  cacheDir = getRipgrepCacheDir(),
 ): Promise<() => void> {
-  const cacheDir = getRipgrepCacheDir();
-  const lockPath = getRipgrepInstallLockPath();
+  const lockPath = getRipgrepInstallLockPath(cacheDir);
   mkdirSync(cacheDir, { recursive: true });
   const deadline = Date.now() + INSTALL_LOCK_TIMEOUT_MS;
 

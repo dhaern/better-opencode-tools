@@ -1,5 +1,4 @@
 import { afterEach, expect, mock, spyOn, test } from 'bun:test';
-import { createHash } from 'node:crypto';
 import fs, {
   chmodSync,
   mkdirSync,
@@ -8,14 +7,23 @@ import fs, {
   symlinkSync,
   unlinkSync,
   utimesSync,
-  writeFileSync,
 } from 'node:fs';
 import { join, relative } from 'node:path';
+import { createBgrep } from '@better-opencode/internal/rg/bgrep';
+import {
+  bgrepName,
+  bgrepTarget,
+} from '@better-opencode/internal/rg/bgrep-release';
+import {
+  executable,
+  writeTestMetadata,
+} from '@better-opencode/internal/test/workspace';
 import { ensureSupervisorRuntime } from '../../utils/process-output';
 import {
   CleanupUnconfirmedError,
   SupervisorRuntimeError,
 } from '../../utils/process-supervisor';
+import { bgrepInstall } from './downloader';
 import {
   resolveGlobCliAsync as preflight,
   resetGlobCliResolverForTests,
@@ -26,13 +34,15 @@ import {
   getRipgrepCacheDir,
   getRipgrepMetadataPath,
 } from './rg-cache';
-import { createTempTracker } from './test-helpers';
+import { createExecutionContext, createTempTracker } from './test-helpers';
+import { createGlobTool } from './tool';
 
 const { createDir: temp } = createTempTracker();
 const posix = process.platform === 'win32' ? test.skip : test;
 const env = {
   PATH: process.env.PATH,
   XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
+  LOCALAPPDATA: process.env.LOCALAPPDATA,
 };
 const node = Bun.which('node');
 const missing = {
@@ -56,10 +66,73 @@ function isolate() {
   process.env.XDG_CACHE_HOME = dir;
   return dir;
 }
-const executable = (path: string, body: string) =>
-  writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
 const counter = (path: string) => `printf x >> '${path}'\necho ripgrep`;
 const probes = (path: string) => readFileSync(path, 'utf8').length;
+
+function holdUpdate() {
+  const pending = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  const hold = () => {
+    started.resolve();
+    return pending.promise;
+  };
+  const lookup = spyOn(globalThis, 'fetch').mockImplementation(
+    Object.assign(hold, { preconnect: fetch.preconnect }),
+  );
+  return { pending, started: started.promise, lookup };
+}
+
+test('cancelling a cold bgrep probe does not cancel a concurrent search', async () => {
+  const dir = join(temp(), 'Work;Tools');
+  mkdirSync(dir);
+  const file = join(dir, bgrepName);
+  executable(file, '');
+  process.env.PATH = process.platform === 'win32' ? `"${dir}";` : dir;
+  process.env.XDG_CACHE_HOME = process.env.LOCALAPPDATA = dir;
+  const { pending, started } = holdUpdate();
+  const a = new AbortController();
+  const select = createBgrep(
+    'glob',
+    async (_, signal) => {
+      await Promise.resolve();
+      signal?.throwIfAborted();
+      return { exitCode: 0, stdout: 'bgrep 0.1.7' };
+    },
+    bgrepInstall,
+  );
+  const first = select(a.signal);
+  const second = select(new AbortController().signal);
+  a.abort();
+  await expect(first).rejects.toBe(a.signal.reason);
+  expect(await second).toMatchObject({ path: file, backend: 'bgrep' });
+  if (await bgrepTarget()) await started;
+  pending.resolve(new Response('offline', { status: 503 }));
+});
+
+posix(
+  'bgrep needs neither the probe supervisor nor install_ripgrep',
+  async () => {
+    const dir = temp();
+    process.env.PATH = process.env.XDG_CACHE_HOME = dir;
+    executable(
+      join(dir, 'bgrep'),
+      `if [ "$1" = "--version" ]; then echo 'bgrep 0.1.7'; else printf 'sample.ts\\0'; fi`,
+    );
+    const ctx = createExecutionContext(dir);
+    const tool = createGlobTool(ctx as never);
+    const { pending, started, lookup } = holdUpdate();
+    const supported = await bgrepTarget();
+    const search = tool.execute({ pattern: '*.ts' }, ctx);
+    if (supported) await started;
+    expect(await search).toMatchObject({
+      metadata: { backend: 'bgrep', count: 1 },
+    });
+    expect(ctx.ask.mock.calls.map(([ask]) => ask.permission)).toEqual(['glob']);
+    pending.resolve(new Response('offline', { status: 503 }));
+    await tool.execute({ pattern: '*.ts' }, ctx);
+    expect(lookup).toHaveBeenCalledTimes(supported ? 1 : 0);
+  },
+);
 
 test('infrastructure errors never become absence, fallback installs or ordinary diagnostics', async () => {
   const failure = new CleanupUnconfirmedError('supervisor died');
@@ -309,17 +382,7 @@ posix(
       meta = getRipgrepMetadataPath(),
       count = join(dir, 'probes');
     const writeMeta = (version: string) =>
-      writeFileSync(
-        meta,
-        JSON.stringify({
-          version,
-          assetName: 'rg.tar.gz',
-          archiveSha256: 'a'.repeat(64),
-          binarySha256: createHash('sha256')
-            .update(readFileSync(file))
-            .digest('hex'),
-        }),
-      );
+      writeTestMetadata(meta, file, version);
     executable(file, counter(count));
     writeMeta('15.2.0');
     const candidate = await preflight();

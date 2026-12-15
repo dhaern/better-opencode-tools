@@ -20,13 +20,20 @@ import {
   createSearchAbortError,
   getAbortKind,
 } from './runtime';
-import type { GrepBackend } from './types';
 
 export interface ResolvedGrepCli {
   path: string;
-  backend: GrepBackend;
+  backend: 'rg' | 'grep';
   source: 'system-rg' | 'managed-rg' | 'system-gnu-grep' | 'missing-rg';
 }
+
+export interface BgrepCli {
+  path: string;
+  backend: 'bgrep';
+  source: 'system-bgrep' | 'managed-bgrep';
+}
+
+export type SearchCli = ResolvedGrepCli | BgrepCli;
 
 interface GrepResolverDependencies {
   findExecutable?: (name: string) => string | null;

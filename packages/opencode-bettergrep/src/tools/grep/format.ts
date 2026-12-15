@@ -204,7 +204,9 @@ export function formatGrepResult(
   }
 
   if (result.strategy !== 'mtime-hybrid' && result.summary?.elapsedTotalHuman) {
-    notes.push(`rg elapsed: ${result.summary.elapsedTotalHuman}`);
+    notes.push(
+      `${result.backend ?? 'rg'} elapsed: ${result.summary.elapsedTotalHuman}`,
+    );
   }
 
   for (const warning of result.warnings) {

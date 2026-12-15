@@ -1,13 +1,99 @@
 import { describe, expect, spyOn, test } from 'bun:test';
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, WriteStream } from 'node:fs';
+import { hash } from 'node:crypto';
+import {
+  existsSync,
+  readFileSync,
+  unlinkSync,
+  WriteStream,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { downloadArchive, findBinaryRecursive } from '../src/rg/archive';
+import {
+  bgrepCache,
+  bgrepName,
+  installBgrep,
+  latestBgrep,
+  newer,
+} from '../src/rg/bgrep-release';
 import { platformCandidates } from '../src/rg/release';
-import { createTempTracker } from './workspace';
+import { createTempTracker, trackRipgrepCache } from './workspace';
 
 describe('ripgrep release and archive', () => {
   const temps = createTempTracker();
+  const isolate = trackRipgrepCache(() => bgrepCache('grep').dir);
+  const version = '0.1.7';
+  const base = `https://blood-lang.org/releases/bgrep/v${version}`;
+  const archive = `bgrep-${version}-linux-arm64.tar.gz`;
+  const url = `${base}/${archive}`;
+  const sha256 = hash('sha256', 'a');
+  const release = {
+    version,
+    assetName: archive,
+    url,
+    extension: 'tar.gz' as const,
+    size: 1,
+    archiveSha256: sha256,
+  };
+
+  test('bgrep checks numeric versions and matching release checksums before download', async () => {
+    expect(newer('0.10.0', '0.9.99')).toBe(true);
+    expect(newer('0.9.9', '0.9.9')).toBe(false);
+    const fetch = spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        Response.json({
+          schema: 1,
+          tool: 'bgrep',
+          version,
+          sums_url: `${base}/SHA256SUMS.txt`,
+          targets: {
+            'linux-arm64': { archive, url, size: release.size, sha256 },
+          },
+        }),
+      )
+      .mockResolvedValueOnce(new Response(`${'b'.repeat(64)}  ${archive}`));
+    await expect(latestBgrep('0.1.6', 'linux-arm64')).rejects.toThrow(
+      'SHA256SUMS',
+    );
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  test('a bad staged version or a failed binary rename preserves the existing bgrep pair', async () => {
+    isolate();
+    const cache = bgrepCache('grep');
+    const final = join(cache.dir, bgrepName),
+      { metadata } = cache;
+    writeFileSync(final, 'previous');
+    writeFileSync(metadata, 'previous metadata');
+    spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('a'))
+      .mockResolvedValueOnce(new Response('a'));
+    let staged = '';
+    const install = (version: string) =>
+      installBgrep(
+        cache,
+        release,
+        {
+          extract: async (_, dest) =>
+            writeFileSync(join(dest, bgrepName), 'next'),
+          hash: async (file) => {
+            staged = file;
+            return hash('sha256', readFileSync(file));
+          },
+          lock: async (_, publish) => {
+            unlinkSync(staged);
+            return publish();
+          },
+        },
+        async () => version,
+        async () => ({ version: '0.1.6' }),
+      );
+    await expect(install('0.1.6')).rejects.toThrow('staged bgrep version');
+    expect(staged).toBe('');
+    await expect(install('0.1.7')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(readFileSync(final, 'utf8')).toBe('previous');
+    expect(readFileSync(metadata, 'utf8')).toBe('previous metadata');
+  });
 
   test('selects platform archives and probes libc only for supported Linux CPUs', async () => {
     const noProbe = async () => {
@@ -105,9 +191,7 @@ describe('ripgrep release and archive', () => {
         undefined,
         maxBytes,
       );
-      expect(digest).toBe(
-        createHash('sha256').update(readFileSync(exact)).digest('hex'),
-      );
+      expect(digest).toBe(hash('sha256', readFileSync(exact)));
       await expect(
         downloadArchive(`${server.url}exact`, dir),
       ).rejects.toMatchObject({
