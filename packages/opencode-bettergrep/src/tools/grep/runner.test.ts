@@ -320,11 +320,25 @@ test('complete count results sort within each root; a later limit keeps arrival 
       path.relative(root, absolutePath).replaceAll('\\', '/'),
     );
   const complete = await search(5);
-  expect(complete).toMatchObject({ totalMatches: 16, totalFiles: 4, limitReached: false });
-  expect(paths(complete)).toEqual(['src/a.ts', 'src/z.ts', 'aaa/a.ts', 'aaa/z.ts']);
+  expect(complete).toMatchObject({
+    totalMatches: 16,
+    totalFiles: 4,
+    limitReached: false,
+  });
+  expect(paths(complete)).toEqual([
+    'src/a.ts',
+    'src/z.ts',
+    'aaa/a.ts',
+    'aaa/z.ts',
+  ]);
   const limited = await search(4);
   expect(limited.limitReached).toBe(true);
-  expect(paths(limited)).toEqual(['src/z.ts', 'src/a.ts', 'aaa/z.ts', 'aaa/a.ts']);
+  expect(paths(limited)).toEqual([
+    'src/z.ts',
+    'src/a.ts',
+    'aaa/z.ts',
+    'aaa/a.ts',
+  ]);
 });
 
 test('.git is pruned after user globs unless it is explicitly targeted', async () => {

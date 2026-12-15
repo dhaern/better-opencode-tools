@@ -5,7 +5,6 @@ import { parseGrepSummary } from '../../hooks/grep-render-metadata';
 import { GrepAggregator } from './aggregate';
 import { executeDirectMode } from './direct';
 import { executeGrepFallback } from './fallback';
-import { buildGrepCommand } from './fallback-command';
 import { formatGrepResult } from './format';
 import { createEmptyResult, createFileMatch } from './result-utils';
 import {
@@ -44,12 +43,11 @@ test('escapes before cutting, preserves surrogate pairs and shows the first dist
   ];
   if (hasGnuGrep)
     results.push(
-      await executeGrepFallback(
-        input,
-        signal,
-        { path: 'grep', backend: 'grep', source: 'system-gnu-grep' },
-        buildGrepCommand(input),
-      ),
+      await executeGrepFallback(input, signal, {
+        path: 'grep',
+        backend: 'grep',
+        source: 'system-gnu-grep',
+      }),
     );
   for (const result of results) {
     const output = formatGrepResult(input, result);

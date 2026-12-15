@@ -1,6 +1,10 @@
 import { describe, expect, spyOn, test } from 'bun:test';
 import { createFileMatch } from './result-utils';
-import { createSortedAdmission, sortFiles, stabilizeFileOrder } from './results';
+import {
+  createSortedAdmission,
+  sortFiles,
+  stabilizeFileOrder,
+} from './results';
 import { buildResult, inputFor } from './test-helpers';
 import type { GrepFileMatch } from './types';
 

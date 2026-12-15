@@ -30,8 +30,14 @@ export function buildPrimarySummary(result: GrepSearchResult): string {
   }
 }
 
-function buildLimitNote({ maxResults, outputMode }: NormalizedGrepInput): string {
-  const unit = pluralize(maxResults, outputMode === 'content' ? 'match' : 'file');
+function buildLimitNote({
+  maxResults,
+  outputMode,
+}: NormalizedGrepInput): string {
+  const unit = pluralize(
+    maxResults,
+    outputMode === 'content' ? 'match' : 'file',
+  );
   const hint = maxResults === MAX_GREP_LIMIT ? '' : ' or raise max_results';
   return `Limit reached (${maxResults} ${unit}); more may exist. Narrow the search${hint}.`;
 }

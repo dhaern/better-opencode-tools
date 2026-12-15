@@ -6,7 +6,11 @@ import {
   createEmptyResult,
   hasVisibleResults,
 } from './result-utils';
-import { collectFileEntries, finishResults, stabilizeFileOrder } from './results';
+import {
+  collectFileEntries,
+  finishResults,
+  stabilizeFileOrder,
+} from './results';
 import { planRgSearch } from './rg-args';
 import {
   classifySpawnError,

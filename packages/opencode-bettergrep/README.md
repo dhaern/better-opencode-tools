@@ -52,8 +52,8 @@ trims a search, or when the search times out or is cancelled. Reaching
 `max_count_per_file` alone does not trigger a limit notice or set `search_truncated`.
 With `sort_by: "none"` (the default), complete results are returned in stable
 path-key order, while results cut off by the budget can vary between runs.
-OpenCode separately shortens output over 2,000 lines or 50 KiB, and its saved
-file contains only what bettergrep collected.
+By default, OpenCode separately shortens output over 2,000 lines or 50 KiB; its
+saved file contains only what bettergrep collected.
 
 ### Searching multiple roots
 
