@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/github/license/dhaern/better-opencode-tools)](https://github.com/dhaern/better-opencode-tools/blob/main/LICENSE)
 
 An OpenCode plugin that replaces the built-in `grep` tool. It registers under the
-same tool ID, searches with ripgrep, and adds the filters, limits and timeout
+same tool ID, searches with bgrep or ripgrep, and adds the filters, limits and timeout
 handling an agent needs when it explores a large repository.
 
 It is part of [Better OpenCode Tools](https://github.com/dhaern/better-opencode-tools),
@@ -66,7 +66,7 @@ Use `paths` to search several files or directories in one call. A nonempty
 }
 ```
 
-Ripgrep applies filters containing `/` relative to each directory in `paths`.
+Filters containing `/` apply relative to each directory in `paths`.
 The example searches both `src/v2` directories. A file named explicitly in
 `paths` is searched even if a glob would exclude it. Overlapping roots do not
 count the same file twice.
@@ -85,12 +85,33 @@ across all roots before reading matches.
 - When results tie on modification time, they are ordered by raw path bytes. The
   output does not depend on which worker finished first or on the system locale.
 
-## 🧭 Finding ripgrep
+## 🧭 Choosing a search engine
 
-The plugin uses a ripgrep it finds on `PATH`, and installs a managed copy when it
-finds none. If ripgrep cannot be used, it falls back to GNU grep. The fallback
-runs with `LC_ALL=C.UTF-8` and an empty `LANGUAGE`, so its version output parses
-in English even on a machine with a translated locale.
+Version 2.1.0 prefers [bgrep](https://blood-lang.org/bgrep) when a working
+`bgrep` (`bgrep.exe` on Windows) is on `PATH`. The `backend` metadata tells
+you which engine ran. Each search uses the same engine for all roots, including
+discovery and replay with `sort_by: "mtime"`.
+
+The plugin skips bgrep for `pcre2: true` and for `output_mode: "content"` with
+multiline matching, `max_count_per_file` and at least one line of trailing
+context. `multiline_dotall` implies multiline matching, and `context` can supply
+the trailing lines. In these cases bgrep 0.1.7 and rg can disagree about which
+lines count as matches. When you explicitly search a binary file, their line
+numbers and snippets may also differ.
+
+The first search that selects bgrep starts one background update check per
+plugin instance. For a newer release on blood-lang.org, the plugin checks the
+manifest against `SHA256SUMS.txt`, verifies the archive and runs `--version`
+before publishing the executable in its own cache. Later searches use that
+copy only if its SHA-256 matches and it's newer than the bgrep on `PATH`.
+The plugin never replaces your binary. Removing it from `PATH` disables bgrep.
+If the check fails or you're offline, the search continues with the selected
+version.
+
+When bgrep is unavailable or skipped, the plugin looks for ripgrep on `PATH`
+and installs a managed copy if needed. If ripgrep cannot be used, it falls back
+to GNU grep. The fallback runs with `LC_ALL=C.UTF-8` and an empty `LANGUAGE`,
+so its version output parses in English even on a machine with a translated locale.
 
 The fallback choice is remembered for 10 minutes. After that the plugin tries
 ripgrep again, so a single failed probe does not keep the session on GNU grep. It
@@ -119,8 +140,9 @@ two Bun versions differ by less than 2 ms on every row.
 Both sides run ripgrep. A search that walks the whole repository takes 34 to 42 ms
 either way. On searches limited to `*.ts` the plugin is 1.9× to 2.1× faster, and
 on the 13 MB log 2.8× to 3.2×.
-The full method, and the `read` and `glob` results, are in the
-[repository README](https://github.com/dhaern/better-opencode-tools#readme).
+The [repository benchmark](https://github.com/dhaern/better-opencode-tools#readme)
+compares the 2.0.0 plugins with OpenCode 2.5.1. Its bgrep column used a local
+version-check patch that 2.1.0 no longer needs.
 
 ## ⚠️ Known limitations
 

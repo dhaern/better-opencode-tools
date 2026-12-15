@@ -4,8 +4,8 @@
 [![License: MIT](https://img.shields.io/github/license/dhaern/better-opencode-tools)](https://github.com/dhaern/better-opencode-tools/blob/main/LICENSE)
 
 An OpenCode plugin that replaces the built-in `glob` tool. It registers under the
-same tool ID and returns matching file paths, one per line, using `rg --files`
-for the walk.
+same tool ID and returns matching file paths, one per line, using
+`bgrep --files` or `rg --files` for the walk.
 
 It is part of [Better OpenCode Tools](https://github.com/dhaern/better-opencode-tools),
 next to `opencode-bettergrep` and `opencode-betterread`.
@@ -56,14 +56,30 @@ If a running search times out, betterglob returns the paths collected so far
 followed by `Search timed out before completing.` A timeout during preparation
 fails the call before the search starts.
 
+## Choosing a search engine
+
+From 2.1.0, glob prefers [bgrep](https://blood-lang.org/bgrep) when it finds
+a working `bgrep` (`bgrep.exe` on Windows) on `PATH`. It runs bgrep directly
+without asking for `install_ripgrep`. Otherwise it looks for ripgrep on `PATH`
+and in its cache, then asks for `install_ripgrep` before downloading rg.
+The `backend` metadata identifies the engine that ran.
+
+The first search that selects bgrep starts one background update check per
+plugin instance. For a newer release on blood-lang.org, glob checks the
+manifest against `SHA256SUMS.txt`, verifies the archive and runs `--version`
+before saving the executable in its own cache. Later searches use that copy
+only if its SHA-256 matches and it's newer than the bgrep on `PATH`. An offline
+or failed check doesn't interrupt searches. The plugin leaves your installation
+untouched and stops using its cached copy if you remove bgrep from `PATH`.
+
 ## 🛡️ How it handles processes
 
-- The first complete path beyond `limit` stops ripgrep and marks the results as
+- The first complete path beyond `limit` stops the search and marks the results as
   truncated. Exactly `limit` paths with no extra result count as complete.
   SIGKILL follows only if the process has not closed after the kill grace.
   Output drain is bounded.
 - Timeout and cancellation stop the process, including a wrapper's child because
-  ripgrep runs in its own process group on POSIX.
+  the search runs in its own process group on POSIX.
 - Paths are read NUL-delimited, so unusual file names stay intact.
 - `which` and `proper-lockfile` load only when they are needed. Importing the
   plugin does not patch host globals.
@@ -94,8 +110,9 @@ tool or slightly less. The plugin defaults to 500 paths sorted by
 modification time, and that sort is what costs time. In a separate run on the
 repository, the sort added about 25 ms to `**/*.ts` and 40 ms to `**/*`, while
 raising the limit from 100 to 500 added about 1 ms. Pass `sort_by: "none"` when
-order does not matter. The full method, and the `read` and `grep` results, are in
-the [repository README](https://github.com/dhaern/better-opencode-tools#readme).
+order does not matter. The [repository benchmark](https://github.com/dhaern/better-opencode-tools#readme)
+compares the 2.0.0 plugins with OpenCode 2.5.1. Its bgrep column used a local
+version-check patch that 2.1.0 no longer needs.
 
 ## ⚠️ Known limitations
 
@@ -104,12 +121,12 @@ the [repository README](https://github.com/dhaern/better-opencode-tools#readme).
   a junction may require `external_directory` permission even when it points
   inside the project, because glob checks the requested path before resolving it.
   Relative paths and the session's own spelling work as usual.
-- `sort_by: "mtime"` relies on ripgrep's modified-time sorting. On a very broad
-  search, ripgrep may not stream useful partial paths before a timeout.
-- If no usable ripgrep is available, the plugin asks for `install_ripgrep`
-  permission before downloading and verifying a managed copy.
-- On Bun hosts on Linux and macOS, a working `node` executable must be on `PATH`.
-- The first managed ripgrep installation loads `proper-lockfile`, which patches
+- `sort_by: "mtime"` uses the selected engine's modified-time sorting. bgrep
+  and rg may order files with equal timestamps differently. On a broad search
+  the sort can delay the first paths until after the timeout.
+- On Bun hosts on Linux and macOS, validating or installing ripgrep requires
+  a working `node` executable on `PATH`.
+- Publishing a managed binary loads `proper-lockfile`, which patches
   some Node process and fs functions and signal listeners.
 - Ignore files such as `.gitignore` apply to patterns that match every path
   (`*`, `**`, `**/*`). Other positive patterns override ripgrep's ignore and
