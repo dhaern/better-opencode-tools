@@ -41,81 +41,107 @@ Each plugin is published on its own. Install only the ones you want.
 
 ## ⏱️ Benchmark against the built-in tools
 
-These are timings of the built-in `read`, `grep` and `glob` from the OpenCode
-1.18.32 source and of the three plugins at 1.1.0, measured on one machine over the
-same files. Times are in milliseconds and lower is better. Per-release notes are on
-the [Releases page](https://github.com/dhaern/better-opencode-tools/releases).
+Timings of the built-in `read`, `grep` and `glob` from OpenCode 2.5.1 and of the
+three plugins at 2.0.0, measured on two machines over the same files. Times are in
+milliseconds and lower is better. Per-release notes are on the
+[Releases page](https://github.com/dhaern/better-opencode-tools/releases).
 
 How it was measured:
 
 - Each tool is called in process with the same arguments, with no model or UI in
-  between, so the numbers cover the tool itself.
-- The files are the OpenCode repository (about 6,600 files) and two generated
-  fixtures: a 13 MB log of 200,000 lines and a directory of 5,000 files.
-- The machine is a 4-core Arm Neoverse-N1 VM on Ubuntu 24.04 with ripgrep 15.2.0
-  on `PATH` and a warm file cache.
-- Every case makes 5 to 9 timed calls after a discarded first call, and each run
-  of the suite records their median. The tables show the median across runs: 5 runs
-  for the built-in tools and 4 for the plugins (Bun 1.4.2 and Bun 1.3.14, two runs
-  each). The two Bun versions differ by about 3 ms at most on any row.
-- The built-in `grep` and `glob` return at most 100 results, and the built-in
-  `glob` does not sort. The `grep` and `glob` tables therefore call the plugins
-  with `max_results: 100`, and `glob` also with `limit: 100` and
-  `sort_by: "none"`. The `read` table leaves the plugin on its default budget of
-  2,000 lines or 50 KiB, the same as the built-in. Output sizes are similar but not
-  identical, and differ by up to 2× on the single 300 KB line.
+  between. The built-in tools run from the 2.5.1 source (`d98c6c18`) with
+  OpenCode's own filesystem and ripgrep layers, and the plugins from their
+  published 2.0.0 tarballs.
+- The files are the OpenCode repository at 2.5.1 (16,164 tracked files) and
+  generated fixtures: a 13 MB log of 200,000 lines, a directory of 5,000 files, a
+  single 300 KB line and a 160 KB minified bundle.
+- Windows: Ryzen 9 5950X (16 cores), Windows 11, Bun 1.4.4. Linux: 4-core Arm
+  Neoverse-N1 VM, Ubuntu 24.04, Bun 1.4.5, with other jobs running (load average
+  around 8), so its short `read` timings vary between runs. Both use ripgrep
+  16.0.0 and a warm file cache.
+- Every case makes 7 timed calls after a discarded first call. Each of 5 runs
+  records their median, and the tables show the median of the 5 runs.
+- The built-in `grep` and `glob` stop at 100 unsorted results, so the plugins get
+  `max_results: 100`, and `glob` also `limit: 100` and `sort_by: "none"`. The
+  built-in `glob` runs with `hidden: true`, the plugin default. Before timing,
+  each search was run to the end on every side to check they find the same files
+  and matches. `glob **/*` is left out: the built-in passes `--glob=**/*` to rg,
+  which lets five ignored files through. `read` uses each side's default budget
+  of 2,000 lines or 50 KiB, so output sizes are close but not identical.
+- The bgrep column swaps ripgrep for [bgrep](https://blood-lang.org/bgrep) 0.1.7,
+  whose `--json` and `--files` output matched rg's. It needs a local change to
+  the plugins' version check, so the published packages don't use bgrep.
 
 ### `read`
 
-| Case | Built-in | Plugin | Ratio |
-| --- | ---: | ---: | ---: |
-| Small file, 139 lines | 7.7 | 0.9 | 8.2× |
-| File of 2,000 lines | 7.6 | 1.9 | 4.1× |
-| 13 MB log, first window | 6.4 | 1.8 | 3.7× |
-| 13 MB log, 200 lines at offset 150,000 | 330 | 13 | 25.3× |
-| Single line of 300 KB | 3.8 | 0.6 | 6.2× |
-| Minified bundle, 160 KB | 5.5 | 1.8 | 3.1× |
-| Directory of 5,000 entries | 11 | 9.7 | 1.1× |
-| Missing file | 0.6 | 0.3 | 2.2× |
+| Case | Windows built-in | Windows plugin | Linux built-in | Linux plugin |
+| --- | ---: | ---: | ---: | ---: |
+| Small file, 139 lines | 0.87 | 0.60 | 1.9 | 1.4 |
+| File of 2,000 lines | 1.0 | 1.1 | 1.2 | 1.6 |
+| 13 MB log, first window | 1.2 | 0.96 | 2.2 | 1.5 |
+| 13 MB log, 200 lines at offset 150,000 | 12 | 7.2 | 35 | 18 |
+| 13 MB log, `offset: -200` | 15 | 7.5 | 34 | 17 |
+| Single line of 300 KB | 1.3 | 0.72 | 8.5 | 0.66 |
+| Minified bundle, 160 KB | 0.97 | 0.60 | 1.6 | 0.66 |
+| Directory of 5,000 entries | 3.3 | 3.2 | 8.1 | 8.8 |
+| Missing file | 0.65 | 0.50 | 1.5 | 0.32 |
 
-The plugin is faster on every case. The gap is smallest on the 5,000-entry
-directory (1.1×) and largest when reading 200 lines deep into the 13 MB log.
+Reading deep into the 13 MB log, from a positive offset or from the end, is 1.7×
+to 2× faster than the built-in on both machines. The other reads take under 2.2 ms
+on both sides, except the built-in on the 300 KB line under Linux, whose runs
+ranged from 1.2 to 11.7 ms. The 2,000-line file and the 5,000-entry directory are
+a tie or slightly in favor of the built-in.
 
 ### `grep`
 
-| Case | Built-in | Plugin | Ratio |
+| Case | Built-in | Plugin, rg | Plugin, bgrep |
 | --- | ---: | ---: | ---: |
-| Rare literal, whole repository | 42 | 36 | 1.2× |
-| Common word in `*.ts` | 12 | 6.6 | 1.9× |
-| Regex in `*.ts` | 15 | 7.4 | 2.1× |
-| No match, whole repository | 41 | 34 | 1.2× |
-| 13 MB log, many hits | 20 | 7.1 | 2.8× |
-| 13 MB log, one hit | 24 | 7.6 | 3.2× |
+| **Windows** | | | |
+| Rare literal, whole repository | 315 | 314 | 329 |
+| Common word in `*.ts` | 215 | 20 | 20 |
+| Regex in `*.ts` | 223 | 26 | 26 |
+| No match, whole repository | 314 | 318 | 338 |
+| 13 MB log, many hits | 217 | 16 | 16 |
+| 13 MB log, one hit | 23 | 19 | 18 |
+| **Linux** | | | |
+| Rare literal, whole repository | 119 | 124 | 93 |
+| Common word in `*.ts` | 16 | 11 | 7.5 |
+| Regex in `*.ts` | 23 | 16 | 9.8 |
+| No match, whole repository | 119 | 116 | 91 |
+| 13 MB log, many hits | 13 | 6.7 | 4.9 |
+| 13 MB log, one hit | 9.8 | 8.7 | 6.7 |
 
-Both sides run ripgrep. A search that walks the whole repository takes 34 to 42 ms
-either way, and the plugin is about 1.2× faster there. On searches limited to
-`*.ts` it is 1.9× to 2.1× faster, and on the 13 MB log 2.8× to 3.2×.
+When a search walks the whole repository, the built-in and the plugin with rg take
+the same time. The difference shows up when the search stops at 100 results: on
+Windows the built-in takes over 200 ms there and the plugin 16 to 26 ms. With
+bgrep, Linux was faster than rg on every case and Windows was even or slower.
 
 ### `glob`
 
-| Pattern | Built-in | Plugin, same limit | Plugin, defaults |
-| --- | ---: | ---: | ---: |
-| `**/*.ts` | 8.2 | 6.0 | 33 |
-| `**/*.test.ts` | 9.1 | 9.1 | 28 |
-| `**/*` | 9.0 | 7.4 | 49 |
-| `*.txt` in a directory of 5,000 files | 11 | 8.8 | 18 |
-| `src/tool/*.ts`, few matches | 14 | 13 | 25 |
-| No match | 15 | 13 | 25 |
+| Pattern | Built-in | Plugin, rg | Plugin, bgrep | Plugin defaults, rg | Plugin defaults, bgrep |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Windows** | | | | | |
+| `**/*.ts` | 223 | 26 | 20 | 386 | 312 |
+| `**/*.test.ts` | 215 | 27 | 21 | 272 | 198 |
+| `*.txt` in a directory of 5,000 files | 220 | 27 | 23 | 128 | 124 |
+| `src/tool/*.ts`, few matches | 24 | 31 | 21 | 39 | 28 |
+| No match | 38 | 44 | 39 | 227 | 156 |
+| **Linux** | | | | | |
+| `**/*.ts` | 13 | 11 | 7.0 | 70 | 53 |
+| `**/*.test.ts` | 15 | 13 | 8.4 | 58 | 43 |
+| `*.txt` in a directory of 5,000 files | 14 | 14 | 12 | 24 | 16 |
+| `src/tool/*.ts`, few matches | 13 | 14 | 9.1 | 13 | 10 |
+| No match | 31 | 30 | 25 | 49 | 40 |
 
-With the same limit and no sorting, the plugin takes the same time as the built-in
-tool or slightly less. The plugin defaults to 500 paths sorted by
-modification time, and that sort is what costs time. In a separate run on the
-repository, the sort added about 25 ms to `**/*.ts` and 40 ms to `**/*`, while
-raising the limit from 100 to 500 added about 1 ms. Pass `sort_by: "none"` when
+With the same limit and no sorting, the plugin is about 8× faster than the built-in
+on Windows when the search reaches 100 paths, and slightly slower when it finds few
+or none. On Linux both are within a few milliseconds. bgrep was faster than rg on
+every `glob` case on both machines. The plugin defaults return up to 500 paths
+sorted by modification time, which takes longer. Pass `sort_by: "none"` when
 order does not matter.
 
-These figures come from one machine and one repository. They leave out the host
-and the model, which add their own latency in a real session.
+These figures leave out the host and the model, which add their own latency in a
+real session.
 
 ## 🚀 Install
 
