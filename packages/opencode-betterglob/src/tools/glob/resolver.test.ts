@@ -11,7 +11,11 @@ import fs, {
   writeFileSync,
 } from 'node:fs';
 import { join, relative } from 'node:path';
-import { bgrepTarget } from '@better-opencode/internal/rg/bgrep-release';
+import { createBgrep } from '@better-opencode/internal/rg/bgrep';
+import {
+  bgrepName,
+  bgrepTarget,
+} from '@better-opencode/internal/rg/bgrep-release';
 import { ensureSupervisorRuntime } from '../../utils/process-output';
 import {
   CleanupUnconfirmedError,
@@ -35,6 +39,7 @@ const posix = process.platform === 'win32' ? test.skip : test;
 const env = {
   PATH: process.env.PATH,
   XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
+  LOCALAPPDATA: process.env.LOCALAPPDATA,
 };
 const node = Bun.which('node');
 const missing = {
@@ -63,6 +68,52 @@ const executable = (path: string, body: string) =>
 const counter = (path: string) => `printf x >> '${path}'\necho ripgrep`;
 const probes = (path: string) => readFileSync(path, 'utf8').length;
 
+function holdUpdate() {
+  const pending = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  const lookup = spyOn(globalThis, 'fetch').mockImplementation(
+    Object.assign(
+      () => {
+        started.resolve();
+        return pending.promise;
+      },
+      { preconnect: fetch.preconnect },
+    ),
+  );
+  return { pending, started: started.promise, lookup };
+}
+
+test('cancelling a cold bgrep probe does not cancel a concurrent search', async () => {
+  const dir = join(temp(), 'Work;Tools');
+  mkdirSync(dir);
+  const file = join(dir, bgrepName);
+  executable(file, '');
+  process.env.PATH = process.platform === 'win32' ? `"${dir}";` : dir;
+  process.env.XDG_CACHE_HOME = process.env.LOCALAPPDATA = dir;
+  const { pending, started } = holdUpdate();
+  const a = new AbortController();
+  const select = createBgrep(
+    'glob',
+    async (_, signal) => {
+      await Promise.resolve();
+      signal?.throwIfAborted();
+      return { exitCode: 0, stdout: 'bgrep 0.1.7' };
+    },
+    {
+      extract: async () => {},
+      hash: async () => '',
+      lock: async (_, publish) => publish(),
+    },
+  );
+  const first = select(a.signal);
+  const second = select(new AbortController().signal);
+  a.abort();
+  await expect(first).rejects.toBe(a.signal.reason);
+  expect(await second).toMatchObject({ path: file, backend: 'bgrep' });
+  if (await bgrepTarget()) await started;
+  pending.resolve(new Response('offline', { status: 503 }));
+});
+
 posix(
   'bgrep needs neither the probe supervisor nor install_ripgrep',
   async () => {
@@ -74,20 +125,10 @@ posix(
     );
     const ctx = createExecutionContext(dir);
     const tool = createGlobTool(ctx as never);
-    const pending = Promise.withResolvers<Response>();
-    const started = Promise.withResolvers<void>();
-    const lookup = spyOn(globalThis, 'fetch').mockImplementation(
-      Object.assign(
-        () => {
-          started.resolve();
-          return pending.promise;
-        },
-        { preconnect: fetch.preconnect },
-      ),
-    );
+    const { pending, started, lookup } = holdUpdate();
     const supported = await bgrepTarget();
     const search = tool.execute({ pattern: '*.ts' }, ctx);
-    if (supported) await started.promise;
+    if (supported) await started;
     expect(await search).toMatchObject({
       metadata: { backend: 'bgrep', count: 1 },
     });

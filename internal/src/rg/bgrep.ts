@@ -28,7 +28,11 @@ function stamp(file: string, executable = true) {
 
 function systemBinary() {
   // Unlike which on Windows, never prepend cwd or search PATHEXT for shims.
-  for (const entry of (process.env.PATH ?? '').split(delimiter)) {
+  const pathList = process.env.PATH ?? '';
+  const entries = windows
+    ? (pathList.match(/(?:[^;"]|"[^"]*")+/g) ?? [])
+    : pathList.split(delimiter);
+  for (const entry of entries) {
     const dir = windows ? entry.replace(/^"(.*)"$/, '$1') : entry;
     if (!dir) continue;
     const path = resolve(dir, bgrepName);
@@ -40,10 +44,7 @@ function systemBinary() {
 type Probe = (
   file: string,
   signal?: AbortSignal,
-) => Promise<{
-  exitCode: number;
-  stdout: string;
-}>;
+) => Promise<{ exitCode: number; stdout: string }>;
 
 async function bgrepVersion(probe: Probe, file: string, signal?: AbortSignal) {
   const { exitCode, stdout } = await probe(file, signal);
@@ -57,17 +58,19 @@ export function createBgrep(
   options: BgrepInstall,
 ) {
   let checked = false;
-  const versions = new Map<string, Promise<string | undefined>>();
-  let digest: { id: string; hash: Promise<string> } | undefined;
+  // Only completed work can be reused: each cold probe or hash owns its signal.
+  const versions = new Map<string, string>();
+  let digest: { id: string; hash: string } | undefined;
   async function versionOf(path: string, id: string, signal?: AbortSignal) {
-    const pending = versions.get(id) ?? bgrepVersion(probe, path, signal);
-    versions.set(id, pending);
-    const version = await pending.catch(() => {
-      if (versions.get(id) === pending) versions.delete(id);
-      return undefined;
-    });
+    const cached = versions.get(id);
+    if (cached) return cached;
+    const version = await bgrepVersion(probe, path, signal).catch(
+      () => undefined,
+    );
     signal?.throwIfAborted();
-    if (version && stamp(path) === id) return version;
+    if (!version || stamp(path) !== id) return;
+    versions.set(id, version);
+    return version;
   }
   async function managed(dir: string, signal?: AbortSignal) {
     const path = join(dir, bgrepName);
@@ -87,9 +90,11 @@ export function createBgrep(
         !/^[0-9a-f]{64}$/.test(info.archiveSha256)
       )
         return;
-      if (digest?.id !== id) digest = { id, hash: options.hash(path, signal) };
-      if ((await digest.hash) !== info.binarySha256 || stamp(path) !== id)
-        return;
+      const hash =
+        digest?.id === id ? digest.hash : await options.hash(path, signal);
+      signal?.throwIfAborted();
+      if (hash !== info.binarySha256 || stamp(path) !== id) return;
+      digest = { id, hash };
       const version = await versionOf(path, id, signal);
       if (
         version &&
@@ -102,7 +107,6 @@ export function createBgrep(
           current: () => stamp(path) === id && stamp(metadata, false) === meta,
         };
     } catch {
-      digest = undefined;
       signal?.throwIfAborted();
     }
   }
