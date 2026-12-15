@@ -224,6 +224,33 @@ export function sortFiles(
   return files.sort((left, right) => comparePathBytes(left, right) * direction);
 }
 
+function comparePathKeys(left: GrepFileMatch, right: GrepFileMatch): number {
+  const a = left.pathKey ?? left.absolutePath;
+  const b = right.pathKey ?? right.absolutePath;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function stabilizeFileOrder(
+  input: NormalizedGrepInput,
+  result: GrepSearchResult,
+  roots?: GrepFileMatch[][],
+): GrepSearchResult {
+  if (
+    input.sortBy === 'none' &&
+    !result.limitReached &&
+    !result.truncated &&
+    !result.timedOut &&
+    !result.cancelled &&
+    !result.error &&
+    !result.partialPhase
+  ) {
+    result.files = roots
+      ? roots.flatMap((files) => files.sort(comparePathKeys))
+      : result.files.sort(comparePathKeys);
+  }
+  return result;
+}
+
 export function finishResults(
   result: GrepSearchResult,
   files: GrepFileMatch[],

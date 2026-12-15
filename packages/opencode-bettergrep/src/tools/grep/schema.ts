@@ -91,7 +91,7 @@ export const grepArgsSchema: Record<string, unknown> = {
     .max(MAX_GREP_LIMIT)
     .default(DEFAULT_GREP_LIMIT)
     .describe(
-      'Maximum entries to return globally. In content mode this counts match entries; in files_with_matches/count it counts files.',
+      `Global limit (default ${DEFAULT_GREP_LIMIT}, max ${MAX_GREP_LIMIT}): matches in content, files in files_with_matches/count.`,
     ),
   max_count_per_file: z
     .number()

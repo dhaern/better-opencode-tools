@@ -20,7 +20,6 @@ export function planDiscovery(input: NormalizedGrepInput, binary: string) {
   const discovery: NormalizedGrepInput = {
     ...input,
     outputMode: 'files_with_matches',
-    sortBy: 'none',
     sortOrder: 'asc',
     maxResults: MAX_MTIME_DISCOVERY_FILES,
     maxCountPerFile: undefined,
@@ -72,7 +71,6 @@ export async function executeMtimeMode(
     const fallback = await executeDirectMode(
       {
         ...input,
-        sortBy: 'none',
         sortOrder: 'asc',
       },
       signal,
@@ -172,7 +170,6 @@ export async function executeMtimeMode(
       {
         ...input,
         searchTargets: targets,
-        sortBy: 'none',
         sortOrder: 'asc',
         sequentialReplay: true,
         maxResults: countMode ? Number.MAX_SAFE_INTEGER : remaining,

@@ -26,6 +26,7 @@ import {
   createTempTracker,
   hasGnuGrep,
   inputFor,
+  stubProcess,
 } from './test-helpers';
 import { createGrepTool } from './tool';
 import type { GrepToolInput } from './types';
@@ -287,6 +288,43 @@ test('paths are reusable from a nested session without changing file identity', 
     path.join('src', 'example.ts'),
     path.join(other, 'example.ts'),
   ]);
+});
+
+test('complete count results sort within each root; a later limit keeps arrival order', async () => {
+  const root = temps.createRepo();
+  mkdirSync(path.join(root, 'aaa'));
+  const search = (max_results: number) =>
+    executeDirectMode(
+      inputFor(root, {
+        paths: ['src', 'aaa'],
+        include: 'sub/*.ts',
+        output_mode: 'count',
+        max_results,
+      }),
+      new AbortController().signal,
+      { path: rg, backend: 'rg', source: 'system-rg' },
+      {
+        spawn: (_command, cwd) => {
+          const { proc, stdout, stderr, exit } = stubProcess();
+          for (const file of ['z.ts', 'a.ts'])
+            stdout.write(`${path.join(cwd, file)}\x004\n`);
+          stdout.end();
+          stderr.end();
+          exit.resolve(0);
+          return proc;
+        },
+      },
+    );
+  const paths = (result: Awaited<ReturnType<typeof search>>) =>
+    result.files.map(({ absolutePath }) =>
+      path.relative(root, absolutePath).replaceAll('\\', '/'),
+    );
+  const complete = await search(5);
+  expect(complete).toMatchObject({ totalMatches: 16, totalFiles: 4, limitReached: false });
+  expect(paths(complete)).toEqual(['src/a.ts', 'src/z.ts', 'aaa/a.ts', 'aaa/z.ts']);
+  const limited = await search(4);
+  expect(limited.limitReached).toBe(true);
+  expect(paths(limited)).toEqual(['src/z.ts', 'src/a.ts', 'aaa/z.ts', 'aaa/a.ts']);
 });
 
 test('.git is pruned after user globs unless it is explicitly targeted', async () => {

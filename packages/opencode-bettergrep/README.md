@@ -33,8 +33,7 @@ In v2 it registers `grep` as a direct tool. External-directory approvals keep th
 directory pattern and save an allow rule for the enclosing Git or Mercurial
 project root, or the requested directory when no project root is found.
 
-Search truncation remains available as `search_truncated` in v2; OpenCode
-applies its own output truncation separately.
+Search truncation remains available as `search_truncated` in v2.
 
 ## 🔎 What you can ask for
 
@@ -44,13 +43,17 @@ applies its own output truncation separately.
 | Matching | `fixed_strings`, `case_sensitive`, `smart_case`, `word_regexp`, `invert_match`, `multiline`, `multiline_dotall`, `pcre2`.                             |
 | Context  | `context`, `before_context`, `after_context` (values above 50 are clamped to 50 lines).                                                               |
 | Scope    | `path` or `paths`, `include`, `globs`, `exclude_globs`, `file_type`, `file_types`, `exclude_file_types`, `max_filesize`, `hidden`, `follow_symlinks`. |
-| Limits   | `max_results` (500 by default, 5,000 at most), `max_count_per_file`, `timeout_ms` (80 s by default, 140 s at most).                                   |
+| Limits   | `max_results` (300 by default, 5,000 at most), `max_count_per_file`, `timeout_ms` (80 s by default, 140 s at most).                                   |
 | Order    | `sort_by`: `none`, `path` or `mtime`, with `sort_order`.                                                                                              |
 
-The output and `search_truncated` report when the global `max_results` budget
-stops or trims a search, or when the search times out or is cancelled. Reaching
-`max_count_per_file` alone does not trigger a limit notice or set
-`search_truncated`.
+`max_results` counts matches in `content` and files in `files_with_matches`
+and `count`. The output and `search_truncated` report when this budget stops or
+trims a search, or when the search times out or is cancelled. Reaching
+`max_count_per_file` alone does not trigger a limit notice or set `search_truncated`.
+With `sort_by: "none"` (the default), complete results are returned in stable
+path-key order, while results cut off by the budget can vary between runs.
+OpenCode separately shortens output over 2,000 lines or 50 KiB, and its saved
+file contains only what bettergrep collected.
 
 ### Searching multiple roots
 
@@ -87,7 +90,7 @@ across all roots before reading matches.
 
 ## 🧭 Choosing a search engine
 
-Version 2.1.0 prefers [bgrep](https://blood-lang.org/bgrep) when a working
+Bettergrep prefers [bgrep](https://blood-lang.org/bgrep) when a working
 `bgrep` (`bgrep.exe` on Windows) is on `PATH`. The `backend` metadata tells
 you which engine ran. Each search uses the same engine for all roots, including
 discovery and replay with `sort_by: "mtime"`.

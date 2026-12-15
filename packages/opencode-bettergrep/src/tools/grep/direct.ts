@@ -6,7 +6,7 @@ import {
   createEmptyResult,
   hasVisibleResults,
 } from './result-utils';
-import { collectFileEntries, finishResults } from './results';
+import { collectFileEntries, finishResults, stabilizeFileOrder } from './results';
 import { planRgSearch } from './rg-args';
 import {
   classifySpawnError,
@@ -21,6 +21,7 @@ import {
   toErrorMessage,
 } from './runtime';
 import type {
+  GrepFileMatch,
   GrepSearchResult,
   NormalizedGrepInput,
   RgInvocation,
@@ -80,7 +81,11 @@ export async function executeDirectMode(
         roots,
       );
     });
-  if (plan.invocation) return execute(plan.invocation, input.maxResults);
+  if (plan.invocation)
+    return stabilizeFileOrder(
+      input,
+      await execute(plan.invocation, input.maxResults),
+    );
 
   const result: GrepSearchResult = {
     ...createEmptyResult(input),
@@ -88,6 +93,7 @@ export async function executeDirectMode(
     invocations: plan.invocations,
   };
   const roots: RootHistory = { seen: new Set(), summaries: [] };
+  const rootFiles: GrepFileMatch[][] = [];
   const failures = new Set<string>();
   for (const invocation of plan.roots()) {
     if (!result.command) Object.assign(result, invocation);
@@ -106,6 +112,7 @@ export async function executeDirectMode(
       stopPartialSearch(result, signal, error);
       break;
     }
+    if (input.sortBy === 'none') rootFiles.push(part.files);
     for (const file of part.files) {
       roots.seen.add(file.pathKey ?? file.absolutePath);
       result.files.push(file);
@@ -141,7 +148,7 @@ export async function executeDirectMode(
     if (!hasVisibleResults(result)) result.error = detail;
     else warnPartial(result, cli, detail);
   }
-  return result;
+  return stabilizeFileOrder(input, result, rootFiles);
 }
 
 async function runRoot(
@@ -180,7 +187,7 @@ async function runRoot(
         });
         return;
       }
-      // rg already sorts before emitting NUL-delimited records.
+      // Leave sort_by=path to the engine.
       return collectFileEntries(
         proc,
         { ...input, sortBy: 'none', seen: roots?.seen },

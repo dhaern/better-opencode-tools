@@ -272,11 +272,11 @@ gnu(
   'CRLF context groups preserve text and exclude separators from paths',
   async () => {
     const root = temps.createDir();
-    const paths = ['a.txt', 'b.txt'];
+    const paths = ['b.txt', 'a.txt'];
     for (const name of paths)
       writeFileSync(path.join(root, name), 'before\r\nneedle\r\nafter\r\n');
     const result = await search(root, { paths, context: 1 });
-    expect(result.files.map((file) => file.file)).toEqual(paths);
+    expect(result.files.map((file) => file.file)).toEqual(['a.txt', 'b.txt']);
     expect(result.totalMatches).toBe(2);
     for (const file of result.files)
       expect(file.matches[0]).toMatchObject({

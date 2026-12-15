@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from 'bun:test';
 import { createFileMatch } from './result-utils';
-import { createSortedAdmission, sortFiles } from './results';
+import { createSortedAdmission, sortFiles, stabilizeFileOrder } from './results';
+import { buildResult, inputFor } from './test-helpers';
 import type { GrepFileMatch } from './types';
 
 function mulberry32(seed: number): () => number {
@@ -55,6 +56,16 @@ describe('tools/grep/results sorted admission', () => {
     expect(
       sortFiles([high, low], { sortBy: 'path', sortOrder: 'asc' }),
     ).toEqual([low, high]);
+
+    const input = inputFor(process.cwd());
+    const result = buildResult(input.cwd);
+    low.matches = result.files[0].matches;
+    result.files = [low, high];
+    expect(stabilizeFileOrder(input, result).files[0]).toBe(high);
+    expect(result.files[1]).toBe(low);
+    expect(low.matches[0].after).toEqual([
+      { lineNumber: 3, text: 'export { target };' },
+    ]);
   });
 
   test('top-500 of 20000 shuffled paths admits exact order with bounded compares', () => {
