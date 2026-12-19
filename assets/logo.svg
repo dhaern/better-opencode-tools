@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 32 32" role="img" aria-labelledby="title">
+  <title id="title">Better OpenCode Tools</title>
+  <rect x=".5" y=".5" width="31" height="31" rx="3" fill="#0a0a0a" stroke="#757575"/>
+  <path fill="#4b4b4b" d="M9 13H19V23H9Z"/>
+  <path fill="#eee" fill-rule="evenodd" d="M4 3H24V28H4ZM9 8H19V23H9Z"/>
+  <path fill="#0a0a0a" d="M12 11H26V30H12Z"/>
+  <path fill="#ff4459" d="M14 13H28V16H14Z"/>
+  <path fill="#ed2944" d="M14 19H25V22H14Z"/>
+  <path fill="#dc1f3a" d="M14 25H22V28H14Z"/>
+</svg>

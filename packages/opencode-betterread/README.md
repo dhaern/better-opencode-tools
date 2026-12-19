@@ -1,20 +1,23 @@
-# 📖 opencode-betterread
+# opencode-betterread
 
-[![npm](https://img.shields.io/npm/v/opencode-betterread)](https://www.npmjs.com/package/opencode-betterread)
-[![License: MIT](https://img.shields.io/github/license/dhaern/better-opencode-tools)](https://github.com/dhaern/better-opencode-tools/blob/main/LICENSE)
+[Better OpenCode Tools](https://github.com/dhaern/better-opencode-tools) · [npm](https://www.npmjs.com/package/opencode-betterread) · [MIT](https://github.com/dhaern/better-opencode-tools/blob/main/LICENSE)
 
-This plugin replaces OpenCode's `read` tool. It numbers lines and uses the
-configured output budget to page through local text and directory listings.
-Each partial page tells the model where to continue.
+Read from the end of a log or page through a large file with OpenCode's
+existing `read` tool ID. The plugin numbers lines and gives the next offset
+when a local file or directory listing exceeds the output budget.
 
-It is part of [Better OpenCode Tools](https://github.com/dhaern/better-opencode-tools),
-next to `opencode-bettergrep` and `opencode-betterglob`.
+## Install
 
-## 🚀 Install
+**OpenCode 2.x** (from 2.2.2): add this entry to `plugins` in `opencode.json`
+or `opencode.jsonc`:
 
-```bash
-npm install opencode-betterread
+```json
+{
+  "plugins": ["opencode-betterread"]
+}
 ```
+
+**OpenCode 1.x** (from 1.19.5) uses `plugin` instead:
 
 ```json
 {
@@ -22,15 +25,75 @@ npm install opencode-betterread
 }
 ```
 
-To run it from a local checkout, clone the repository, run `bun install` and
-`bun run build`, and point the plugin entry at
+For a manual npm install:
+
+```bash
+npm install opencode-betterread
+```
+
+For a local checkout, clone the repository, run `bun install` and
+`bun run build` at the root, then point the entry at
 `file:///path/to/better-opencode-tools/packages/opencode-betterread`.
 
-## OpenCode versions
+## Read from the end of a file
 
-The same package supports OpenCode 1.x from 1.19.5 and 2.x from 2.2.2.
-In v2 the tool accepts `path` instead of `filePath` and reads its local output
-budget from plugin options:
+Pass these arguments to `read` on OpenCode 2.x. On 1.x, use `filePath`
+instead of `path`. Local paths can be absolute, session-relative or start
+with `~/`.
+
+```json
+{
+  "path": "build.log",
+  "offset": -5,
+  "limit": 2
+}
+```
+
+In a 100-line log, this returns lines 96 and 97. A negative `offset` counts
+from the end, then `limit` reads forward. With fewer than five lines, the
+read starts at line 1. An offset of 0 also starts at line 1. Directories
+reject negative offsets.
+
+To find files first, use [opencode-betterglob](https://www.npmjs.com/package/opencode-betterglob).
+To locate a line by its contents, use [opencode-bettergrep](https://www.npmjs.com/package/opencode-bettergrep).
+
+For parsed notebooks, offsets count lines in the rendered cells and headings.
+For plain text and raw notebooks, a negative offset counts lines first, then
+reads up to the end of the file observed during that count. Lines appended
+between the two passes appear on a later read.
+
+## Output budget and continuation
+
+When a read hits the budget, the output ends with the line to resume from:
+
+```
+(Showing lines 1-1363. Use offset=1364 to continue.)
+```
+
+The host would otherwise cut an oversized result without saying where it stopped,
+and the model would have to guess or read the file again. A single line that is
+larger than the whole budget is reported by number
+(`(Line 12 exceeds budget. Use offset=13 to continue.)`) so the read can move
+past it. Long lines carry a truncation note. On OpenCode 2.x, the plugin
+reports truncation in metadata so the host preserves the continuation text.
+
+**OpenCode 2.x** reads the local output budget from the plugin options.
+Replace the string entry in `plugins` with an object:
+
+```json
+{
+  "plugins": [
+    {
+      "package": "opencode-betterread",
+      "options": {
+        "tool_output": { "max_lines": 4000, "max_bytes": 153600 }
+      }
+    }
+  ]
+}
+```
+
+In older configs using the `[package, options]` form, the same entry is:
 
 ```json
 {
@@ -45,50 +108,7 @@ budget from plugin options:
 }
 ```
 
-In v2, `read` permission resources are relative to the session directory for
-internal paths and absolute for external paths; the saved read rule is `*`.
-For symlinks, the check includes both the requested path and its resolved target.
-External-directory rules are saved at the enclosing Git or Mercurial project
-root, or at the requested directory when no project root is found. Read
-truncation is reported in metadata so the host preserves the continuation text.
-
-### Virtual skill files
-
-On OpenCode 2.2.6 and later, use `{"path":"skill://guide/"}` to list a skill
-or `{"path":"skill://guide/SKILL.md"}` to read it. Betterread passes these
-requests to the previous `read` tool, normally OpenCode's built-in reader.
-That reader handles validation, permissions and errors. Betterread never
-resolves a `skill://` URI against the local filesystem.
-
-OpenCode v1 and releases 2.2.2 through 2.2.5 lack the native virtual reader.
-On those hosts a `skill://` request returns an error. Local reads still work.
-
-## 📄 Text output and continuation
-
-Line numbers start at 1. An `offset` of 0 also starts at the first line.
-Negative offsets count from the end of a file, with `limit` applied forward.
-For example, `{"path":"build.log","offset":-5,"limit":2}` reads lines 96
-and 97 of a 100-line log. If the file has fewer than five lines, the read
-starts at line 1. Directories reject negative offsets.
-
-For parsed notebooks, offsets count lines in the rendered cells and headings.
-For plain text and raw notebooks, a negative offset counts lines first, then
-reads up to the end of the file observed during that count. Lines appended
-between the two passes appear on a later read.
-
-When a read hits the budget, the output ends with the line to resume from:
-
-```
-(Showing lines 1-1363. Use offset=1364 to continue.)
-```
-
-The host would otherwise cut an oversized result without saying where it stopped,
-and the model would have to guess or read the file again. A single line that is
-larger than the whole budget is reported by number
-(`(Line 12 exceeds budget. Use offset=13 to continue.)`) so the read can move
-past it. Long lines carry a truncation note.
-
-On OpenCode v1, the budget comes from the `tool_output` block of your config:
+**OpenCode 1.x** reads `tool_output` at the top level, even with a tuple:
 
 ```json
 {
@@ -107,7 +127,7 @@ Two fixed safety ceilings still apply: 262,144 characters and 524,288 bytes.
 Calling the exported `createReadTool` without per-instance limits uses the same
 2,000-line and 51,200-byte defaults.
 
-## 🧠 What it can read
+## Supported inputs
 
 | Input             | Result                                                                                  |
 | ----------------- | --------------------------------------------------------------------------------------- |
@@ -133,8 +153,23 @@ Local images, PDFs, audio and video use base64 `data:` URLs. Files larger than
 20 MiB return an error. Whether the model can use an attachment depends on the
 provider and model.
 
-## 🔐 Permissions and filesystem safety
+### Virtual skill files
 
+On OpenCode 2.2.6 and later, use `{"path":"skill://guide/"}` to list a skill
+or `{"path":"skill://guide/SKILL.md"}` to read it. Betterread passes these
+requests to the previous `read` tool, normally OpenCode's built-in reader.
+That reader handles validation, permissions and errors. Betterread never
+resolves a `skill://` URI against the local filesystem.
+
+OpenCode 1.x and releases 2.2.2 through 2.2.5 lack the native virtual reader.
+On those hosts a `skill://` request returns an error. Local reads still work.
+
+## Permissions and filesystem safety
+
+- In OpenCode 2.x, `read` permission resources are session-relative for
+  internal paths and absolute for external paths. The saved read rule is `*`.
+  External-directory rules cover the enclosing Git or Mercurial project root,
+  or the requested directory when there is no project root.
 - For local paths, betterread checks `read` and `external_directory` permissions
   and follows symlinks to check their targets. It rejects paths such as
   `README*.md` when a wildcard would make the permission cover other files.
@@ -143,7 +178,7 @@ provider and model.
 - Special files such as FIFOs are rejected.
 - PDF helper output is bounded.
 
-## ⏱️ Benchmark against the built-in `read`
+## Benchmark: 1.1.0 vs. OpenCode 1.18.32
 
 Times in milliseconds, lower is better, for the built-in tool from the OpenCode
 1.18.32 source and this plugin at 1.1.0. Both were called in process with the same
@@ -167,11 +202,11 @@ plugin (Bun 1.4.2 and Bun 1.3.14, two runs each). The two Bun versions differ by
 | Missing file                           |      0.6 |    0.3 |  2.2× |
 
 The plugin is faster on every case. The gap is smallest on the 5,000-entry
-directory (1.1×) and largest when reading 200 lines deep into the 13 MB log. The full
-method, and the `grep` and `glob` results, are in the
-[repository README](https://github.com/dhaern/better-opencode-tools#readme).
+directory (1.1×) and largest when reading 200 lines deep into the 13 MB log.
+The [repository benchmark](https://github.com/dhaern/better-opencode-tools#benchmarks)
+uses a separate setup: all three plugins at 2.0.0 against OpenCode 2.5.1.
 
-## ⚠️ Known limitations
+## Known limitations
 
 - Unlike the native reader, betterread does not load nested `AGENTS.md` files
   when you read a file in a subproject. The plugin API does not expose the
@@ -188,7 +223,7 @@ method, and the `grep` and `glob` results, are in the
 - The plugin replaces the agent-facing `read` tool only. It does not patch
   OpenCode internals.
 
-## 🧪 Development
+## Development
 
 ```bash
 bun run typecheck
