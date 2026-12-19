@@ -9,18 +9,14 @@
 
 [Install](#install) · [Tools](#tools) · [Limits](#output-budget) · [Benchmarks](#benchmarks)
 
-Replace OpenCode's built-in `glob`, `grep` or `read` independently. Each
-plugin keeps the original tool ID and adds its own options.
-
-**Example:** What's the default result limit for `grep`? In the
-[bettergrep package](./packages/opencode-bettergrep), the agent finds the
-constants file, locates the setting and reads just two lines.
+Install just the plugins you need. Each replaces one built-in tool and keeps
+its name. Here's what changes compared with **OpenCode 2.6.4**.
 
 <picture>
   <source media="(max-width: 560px) and (prefers-reduced-motion: reduce)" srcset="assets/workflow-mobile.svg#still">
   <source media="(max-width: 560px)" srcset="assets/workflow-mobile.svg">
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/workflow.svg#still">
-  <img src="assets/workflow.svg" width="100%" alt="glob finds src/tools/grep/constants.ts. grep locates DEFAULT_GREP_LIMIT on line 16. read shows the default of 300 results and maximum of 5,000.">
+  <img src="assets/workflow.svg" width="100%" alt="Glob sorts by path or modification time. Grep supports bgrep, multiple paths and per-file counts. Read lets you set line and byte limits per page.">
 </picture>
 
 ## Install

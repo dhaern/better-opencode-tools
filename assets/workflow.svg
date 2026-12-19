@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" id="still" width="880" height="312" viewBox="0 0 880 312" role="img" aria-labelledby="title detail">
-  <title id="title">Example: find the grep result limits</title>
-  <desc id="detail">From the bettergrep package, glob finds src/tools/grep/constants.ts. Grep locates DEFAULT_GREP_LIMIT on line 16. Reading two lines shows the default of 300 and the maximum of 5,000.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" id="still" width="880" height="302" viewBox="0 0 880 302" role="img" aria-labelledby="title detail">
+  <title id="title">OpenCode 2.6.4 built-ins vs. Better OpenCode Tools</title>
+  <desc id="detail">Glob sorts by path or modification time. Grep supports bgrep, multiple paths and per-file counts. Read lets you set line and byte limits per page.</desc>
   <style>
     @media (prefers-reduced-motion: no-preference) {
       .search { --delay: -6s; }
@@ -8,7 +8,6 @@
       .panel { animation: active 9s ease-in-out var(--delay, 0s) infinite; }
       .meter { animation: progress 9s linear var(--delay, 0s) infinite; }
       .copy { animation: focus 9s ease-in-out var(--delay, 0s) infinite; }
-      .match { animation: highlight 9s ease-out var(--delay, 0s) infinite; transform-box: fill-box; }
     }
     #still:target * { animation: none; }
     @keyframes active {
@@ -24,61 +23,59 @@
       30%, 95% { stroke-dashoffset: 0; }
       96.667% { stroke-dashoffset: 100; }
     }
-    @keyframes highlight {
-      0%, 4%, 100% { transform: scaleX(0); }
-      12%, 30% { transform: scaleX(1); }
-      34% { transform: scaleX(0); }
-    }
   </style>
   <defs>
     <g id="light">
-      <path fill="#401a22" d="M0 0H880V104H0Z"/>
-      <path fill="#dc1f3a" d="M0 0H6V104H0Z"/>
+      <path fill="#401a22" d="M0 0H880V80H0Z"/>
+      <path fill="#dc1f3a" d="M0 0H6V80H0Z"/>
     </g>
+    <path id="arrow" fill="#ff6375" d="M0 7h18V0h5v4h5v4h5v4h-5v4h-5v4h-5v-7H0Z"/>
   </defs>
-  <path fill="#0a0a0a" d="M0 0H880V312H0Z"/>
-  <g fill="#962337" font-family="'Liberation Mono', 'Courier New', monospace" font-size="25">
-    <g>
+  <path fill="#0a0a0a" d="M0 0H880V302H0Z"/>
+  <path fill="#1b1b1b" d="M0 0H880V62H0Z"/>
+  <g font-family="'Liberation Mono', 'Courier New', monospace" font-size="23" font-weight="bold">
+    <text x="24" y="39" fill="#eee">Tool</text>
+    <text x="157" y="39" fill="#d0d0d0">OpenCode 2.6.4</text>
+    <text x="445" y="39" fill="#fff">Better OpenCode <tspan fill="#ff6375">Tools</tspan></text>
+  </g>
+  <g font-family="system-ui, sans-serif" font-size="22" fill="#fff">
+    <g transform="translate(0 62)">
       <g class="panel" opacity="0">
         <use href="#light"/>
-        <path class="meter" stroke="#ff4459" stroke-width="4" pathLength="100" stroke-dasharray="100" d="M6 101H880"/>
+        <path class="meter" stroke="#ff4459" stroke-width="4" pathLength="100" stroke-dasharray="100" d="M6 77H880"/>
       </g>
       <g class="copy">
-        <path class="match" d="M439 51h186v33H439Z"/>
-        <text x="32" y="62" fill="#bdbdbd">01</text>
-        <text x="86" y="62" fill="#eee" font-size="30" font-weight="bold">glob</text>
-        <text x="220" y="38" fill="#c8c8c8">src/**/constants.ts</text>
-        <text x="220" y="77" fill="#fff">src/tools/grep/constants.ts</text>
+        <text x="24" y="49" font-family="'Liberation Mono', 'Courier New', monospace" font-size="29" font-weight="bold">glob</text>
+        <text x="157" y="47" fill="#ccc">No sort option</text>
+        <use href="#arrow" x="380" y="30"/>
+        <text x="445" y="47">Sort by path or modification time</text>
       </g>
     </g>
-    <g class="search" transform="translate(0 104)">
+    <g class="search" transform="translate(0 142)">
       <g class="panel" opacity="0">
         <use href="#light"/>
-        <path class="meter" stroke="#ff4459" stroke-width="4" pathLength="100" stroke-dasharray="100" d="M6 101H880"/>
+        <path class="meter" stroke="#ff4459" stroke-width="4" pathLength="100" stroke-dasharray="100" d="M6 77H880"/>
       </g>
       <g class="copy">
-        <path class="match" d="M399 51h50v33H399Z"/>
-        <text x="32" y="62" fill="#bdbdbd">02</text>
-        <text x="86" y="62" fill="#eee" font-size="30" font-weight="bold">grep</text>
-        <text x="220" y="38" fill="#c8c8c8">DEFAULT_GREP_LIMIT</text>
-        <text x="220" y="77" fill="#fff">constants.ts:16</text>
+        <text x="24" y="49" font-family="'Liberation Mono', 'Courier New', monospace" font-size="29" font-weight="bold">grep</text>
+        <text x="157" y="47" fill="#ccc">One path per call</text>
+        <use href="#arrow" x="380" y="30"/>
+        <text x="445" y="32">Multiple paths, per-file counts</text>
       </g>
+      <text x="445" y="61" fill="#ccc"><tspan fill="#ff5264" font-weight="bold">b</tspan>grep supported</text>
     </g>
-    <g class="read" transform="translate(0 208)">
+    <g class="read" transform="translate(0 222)">
       <g class="panel" opacity="0">
         <use href="#light"/>
-        <path class="meter" stroke="#ff4459" stroke-width="4" pathLength="100" stroke-dasharray="100" d="M6 101H880"/>
+        <path class="meter" stroke="#ff4459" stroke-width="4" pathLength="100" stroke-dasharray="100" d="M6 77H880"/>
       </g>
       <g class="copy">
-        <path class="match" d="M532 22h60v32h-60ZM472 58h90v32h-90Z"/>
-        <text x="32" y="62" fill="#bdbdbd">03</text>
-        <text x="86" y="62" fill="#eee" font-size="30" font-weight="bold">read</text>
-        <text x="220" y="47" fill="#fff">DEFAULT_GREP_LIMIT = 300</text>
-        <text x="220" y="83" fill="#fff">MAX_GREP_LIMIT = 5_000</text>
-        <text x="656" y="47" fill="#c8c8c8">offset: 16</text>
-        <text x="656" y="83" fill="#c8c8c8">limit: 2</text>
+        <text x="24" y="49" font-family="'Liberation Mono', 'Courier New', monospace" font-size="29" font-weight="bold">read</text>
+        <text x="157" y="47" fill="#ccc">Fixed page limits</text>
+        <use href="#arrow" x="380" y="30"/>
+        <text x="445" y="47">Set line and byte limits per page</text>
       </g>
     </g>
   </g>
-  <path fill="none" stroke="#404040" d="M.5 .5h879v311H.5ZM0 104.5h880M0 208.5h880M190.5 0v312"/>
+  <path fill="none" stroke="#404040" d="M.5 .5h879v301H.5ZM0 62.5h880M0 142.5h880M0 222.5h880M130.5 0v302"/>
 </svg>
