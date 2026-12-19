@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="410" viewBox="0 115 1280 410" role="img" aria-labelledby="title detail">
+  <title id="title">Better OpenCode Tools</title>
+  <desc id="detail">Three standalone plugins for OpenCode 1.x and 2.x: glob, grep and read.</desc>
+  <defs>
+    <pattern id="ink" width="37" height="31" patternUnits="userSpaceOnUse">
+      <path stroke="#ddd" stroke-opacity=".09" d="M2 5h1M16 1h1M27 7h1M35 2h1M9 10h1M21 16h1M4 22h1M13 26h1M33 25h1M25 30h1"/>
+    </pattern>
+    <pattern id="dots" width="8" height="8" patternUnits="userSpaceOnUse">
+      <path d="M0 0H3V3H0Z" fill="#dc1f3a"/>
+    </pattern>
+    <linearGradient id="thread">
+      <stop stop-color="#dc1f3a" stop-opacity=".18"/>
+      <stop offset="1" stop-color="#ff4459"/>
+    </linearGradient>
+    <g id="e">
+      <path fill="#4b4b4b" d="M1 4h3v1H1Z"/>
+      <path d="M0 1h4v3H1v1h3v1H0ZM1 2h2v1H1Z"/>
+    </g>
+    <g id="t">
+      <path fill="#4b4b4b" d="M2 3h2v2H2Z"/>
+      <path d="M1 0h1v1h2v1H2v3h2v1H1V2H0V1h1Z"/>
+    </g>
+    <g id="o">
+      <path fill="#4b4b4b" d="M1 3h2v2H1Z"/>
+      <path d="M0 1h4v5H0ZM1 2h2v3H1Z"/>
+    </g>
+    <path id="arrow" d="M0 10h50V0h7v6h7v6h7v5h-7v6h-7v6h-7V19H0Z"/>
+  </defs>
+  <!-- The extended canvas supplies the 1280 x 640 social card. -->
+  <path fill="#0a0a0a" d="M0 0H1280V640H0Z"/>
+  <path fill="url(#ink)" d="M0 0H1280V640H0Z"/>
+  <path fill="url(#dots)" opacity=".26" d="M984 0H1280V84H1146L988 242H910L1062 90H984ZM1280 398V640H880L1032 488H1190Z"/>
+  <g stroke="url(#thread)" stroke-width="3" fill="none">
+    <path d="M916 187H1018L1110 95H1280"/>
+    <path d="M916 204H1034L1126 112H1280"/>
+    <path d="M916 221H1050L1142 129H1280"/>
+    <path d="M886 419H1156L1212 363H1280"/>
+    <path d="M886 436H1172L1228 380H1280"/>
+    <path d="M886 453H1188L1244 397H1280"/>
+  </g>
+  <g transform="translate(67 161) scale(2.4)">
+    <path fill="#4b4b4b" d="M9 13H19V23H9Z"/>
+    <path fill="#eee" fill-rule="evenodd" d="M4 3H24V28H4ZM9 8H19V23H9Z"/>
+    <path fill="#0a0a0a" d="M12 11H26V30H12Z"/>
+    <path fill="#ff4459" d="M14 13H28V16H14Z"/>
+    <path fill="#ed2944" d="M14 19H25V22H14Z"/>
+    <path fill="#dc1f3a" d="M14 25H22V28H14Z"/>
+  </g>
+  <text x="163" y="210" font-family="'Liberation Mono', 'Courier New', monospace" font-size="31" fill="#c8c8c8">Three plugins for OpenCode 1.x and 2.x</text>
+  <g transform="translate(76 270) scale(11.394)" fill-rule="evenodd" fill="#eee">
+    <path fill="#4b4b4b" d="M1 3h2v2H1Z"/>
+    <path d="M0 0h1v1h3v5H0ZM1 2h2v3H1Z"/>
+    <use href="#e" x="5"/>
+    <use href="#t" x="10"/>
+    <use href="#t" x="15"/>
+    <use href="#e" x="20"/>
+    <path d="M25 1h4v2h-1V2h-2v4h-1Z"/>
+    <!-- OpenCode lettering on its original four-by-five pixel grid. -->
+    <g transform="translate(32)">
+      <g fill="#aeaeae">
+        <use href="#o"/>
+        <path fill="#4b4b4b" d="M6 3h2v2H6ZM16 3h2v3h-2Z"/>
+        <path d="M5 1h4v5H6v1H5ZM6 2h2v3H6ZM15 1h3v1h-2v4h-1ZM18 2h1v4h-1Z"/>
+        <use href="#e" x="10"/>
+      </g>
+      <path fill="#4b4b4b" d="M21 3h3v2h-3ZM31 3h2v2h-2Z"/>
+      <path d="M20 1h4v1h-3v3h3v1h-4ZM30 1h3V0h1v6h-4ZM31 2h2v3h-2Z"/>
+      <use href="#o" x="25"/>
+      <use href="#e" x="35"/>
+    </g>
+    <g transform="translate(74)" fill="#ff4459">
+      <path fill="#681525" d="M2 3h2v2H2ZM6 3h2v2H6ZM11 3h2v2h-2ZM21 2h3v1h-3ZM20 4h3v1h-3Z"/>
+      <path d="M1 0h1v1h2v1H2v3h2v1H1V2H0V1h1ZM5 1h4v5H5ZM6 2h2v3H6ZM10 1h4v5h-4ZM11 2h2v3h-2ZM15 0h2v5h2v1h-3V1h-1ZM20 1h4v1h-3v1h3v3h-4V5h3V4h-3Z"/>
+    </g>
+  </g>
+  <g fill="#eee" font-size="46" font-family="'Liberation Mono', 'Courier New', monospace">
+    <text x="76" y="448">glob</text>
+    <use href="#arrow" x="245" y="420" fill="#dc1f3a"/>
+    <text x="375" y="448">grep</text>
+    <use href="#arrow" x="544" y="420" fill="#dc1f3a"/>
+    <text x="674" y="448">read</text>
+  </g>
+</svg>

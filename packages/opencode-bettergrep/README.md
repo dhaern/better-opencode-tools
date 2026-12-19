@@ -1,20 +1,23 @@
-# ⚡ opencode-bettergrep
+# opencode-bettergrep
 
-[![npm](https://img.shields.io/npm/v/opencode-bettergrep)](https://www.npmjs.com/package/opencode-bettergrep)
-[![License: MIT](https://img.shields.io/github/license/dhaern/better-opencode-tools)](https://github.com/dhaern/better-opencode-tools/blob/main/LICENSE)
+[Better OpenCode Tools](https://github.com/dhaern/better-opencode-tools) · [npm](https://www.npmjs.com/package/opencode-bettergrep) · [MIT](https://github.com/dhaern/better-opencode-tools/blob/main/LICENSE)
 
-An OpenCode plugin that replaces the built-in `grep` tool. It registers under the
-same tool ID, searches with bgrep or ripgrep, and adds the filters, limits and timeout
-handling an agent needs when it explores a large repository.
+Search file contents across several directories with OpenCode's existing
+`grep` tool ID. The plugin uses bgrep or ripgrep, with a GNU grep fallback.
+All search roots share one deadline and one result limit.
 
-It is part of [Better OpenCode Tools](https://github.com/dhaern/better-opencode-tools),
-next to `opencode-betterglob` and `opencode-betterread`.
+## Install
 
-## 🚀 Install
+**OpenCode 2.x** (from 2.2.2): add this entry to `plugins` in `opencode.json`
+or `opencode.jsonc`:
 
-```bash
-npm install opencode-bettergrep
+```json
+{
+  "plugins": ["opencode-bettergrep"]
+}
 ```
+
+**OpenCode 1.x** (from 1.19.5) uses `plugin` instead:
 
 ```json
 {
@@ -22,43 +25,21 @@ npm install opencode-bettergrep
 }
 ```
 
-To run it from a local checkout, clone the repository, run `bun install` and
-`bun run build`, and point the plugin entry at
+For a manual npm install:
+
+```bash
+npm install opencode-bettergrep
+```
+
+For a local checkout, clone the repository, run `bun install` and
+`bun run build` at the root, then point the entry at
 `file:///path/to/better-opencode-tools/packages/opencode-bettergrep`.
 
-## OpenCode versions
+## Search multiple roots
 
-The same package supports OpenCode 1.x from 1.19.5 and 2.x from 2.2.2.
-In v2 it registers `grep` as a direct tool. External-directory approvals keep the requested
-directory pattern and save an allow rule for the enclosing Git or Mercurial
-project root, or the requested directory when no project root is found.
-
-Search truncation remains available as `search_truncated` in v2.
-
-## 🔎 What you can ask for
-
-| Area     | Options                                                                                                                                               |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Output   | `output_mode`: `content`, `files_with_matches` or `count`.                                                                                            |
-| Matching | `fixed_strings`, `case_sensitive`, `smart_case`, `word_regexp`, `invert_match`, `multiline`, `multiline_dotall`, `pcre2`.                             |
-| Context  | `context`, `before_context`, `after_context` (values above 50 are clamped to 50 lines).                                                               |
-| Scope    | `path` or `paths`, `include`, `globs`, `exclude_globs`, `file_type`, `file_types`, `exclude_file_types`, `max_filesize`, `hidden`, `follow_symlinks`. |
-| Limits   | `max_results` (300 by default, 5,000 at most), `max_count_per_file`, `timeout_ms` (80 s by default, 140 s at most).                                   |
-| Order    | `sort_by`: `none`, `path` or `mtime`, with `sort_order`.                                                                                              |
-
-`max_results` counts matches in `content` and files in `files_with_matches`
-and `count`. The output and `search_truncated` report when this budget stops or
-trims a search, or when the search times out or is cancelled. Reaching
-`max_count_per_file` alone does not trigger a limit notice or set `search_truncated`.
-With `sort_by: "none"` (the default), complete results are returned in stable
-path-key order, while results cut off by the budget can vary between runs.
-By default, OpenCode separately shortens output over 2,000 lines or 50 KiB; its
-saved file contains only what bettergrep collected.
-
-### Searching multiple roots
-
-Use `paths` to search several files or directories in one call. A nonempty
-`paths` list takes precedence over `path`. For example, from `packages/`:
+Pass a `pattern` and a list of files or directories in `paths`. A nonempty
+list takes precedence over `path`. From this repository's `packages/`
+directory, these `grep` arguments find imports in two packages:
 
 ```json
 {
@@ -69,18 +50,49 @@ Use `paths` to search several files or directories in one call. A nonempty
 }
 ```
 
-Filters containing `/` apply relative to each directory in `paths`.
-The example searches both `src/v2` directories. A file named explicitly in
-`paths` is searched even if a glob would exclude it. Overlapping roots do not
-count the same file twice.
+Filters containing `/` apply relative to each directory in `paths`. Here
+`grep` searches both `src/v2` directories and excludes test files. It searches
+explicitly named files even if a glob would exclude them. Overlapping roots
+don't count the same file twice.
 
-All roots share one deadline and one `max_results` budget. When filters require
-separate searches, direct results follow the order of the roots, with any path
-sorting applied within each root. `sort_by: "mtime"` orders the candidates
-across all roots before reading matches.
+When filters require separate searches, direct results follow the order of
+the roots, with any path sorting applied within each root. `sort_by: "mtime"`
+orders candidates across all roots before reading matches.
 
-## 🛡️ How it handles processes
+For file names rather than contents, use [opencode-betterglob](https://www.npmjs.com/package/opencode-betterglob).
+To inspect the surrounding code, use [opencode-betterread](https://www.npmjs.com/package/opencode-betterread).
 
+## Options
+
+| Area     | Options                                                                                                                                               |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Output   | `output_mode`: `content` (default), `files_with_matches` or `count`.                                                                                  |
+| Matching | `fixed_strings`, `case_sensitive`, `smart_case`, `word_regexp`, `invert_match`, `multiline`, `multiline_dotall`, `pcre2`.                             |
+| Context  | `context`, `before_context`, `after_context` (values above 50 are clamped to 50 lines).                                                               |
+| Scope    | `path` or `paths`, `include`, `globs`, `exclude_globs`, `file_type`, `file_types`, `exclude_file_types`, `max_filesize`, `hidden`, `follow_symlinks`. |
+| Limits   | `max_results` (300 by default, 5,000 at most), `max_count_per_file`, `timeout_ms` (80 s by default, 140 s at most).                                   |
+| Order    | `sort_by`: `none`, `path` or `mtime`, with `sort_order`.                                                                                              |
+
+`pattern` is required. Matching is case-sensitive by default. With no
+`path` or `paths`, the search starts in the current project directory.
+
+### Limits and ordering
+
+`max_results` counts matches in `content` and files in `files_with_matches`
+and `count`. The output and `search_truncated` report when this budget stops or
+trims a search, or when the search times out or is cancelled. Reaching
+`max_count_per_file` alone does not trigger a limit notice or set `search_truncated`.
+With `sort_by: "none"` (the default), only complete results have stable
+path-key order. Results cut short by a limit, timeout or cancellation can vary.
+By default, OpenCode separately shortens output over 2,000 lines or 50 KiB; its
+saved file contains only what bettergrep collected.
+
+## Permissions and process handling
+
+- On OpenCode 2.x, the plugin registers `grep` as a direct tool and preserves
+  `search_truncated`. External-directory approvals keep the requested directory
+  pattern. The saved allow rule covers the enclosing Git or Mercurial project
+  root, or the requested directory if there is no project root.
 - Every search runs under a deadline. On timeout or cancellation the process gets
   SIGTERM and then SIGKILL, so a stubborn child does not outlive the call.
 - The probe that checks the ripgrep binary competes against process termination.
@@ -88,7 +100,7 @@ across all roots before reading matches.
 - When results tie on modification time, they are ordered by raw path bytes. The
   output does not depend on which worker finished first or on the system locale.
 
-## 🧭 Choosing a search engine
+## Choosing a search engine
 
 Bettergrep prefers [bgrep](https://blood-lang.org/bgrep) when a working
 `bgrep` (`bgrep.exe` on Windows) is on `PATH`. The `backend` metadata tells
@@ -126,7 +138,7 @@ The fallback choice is remembered for 10 minutes. After that the plugin tries
 ripgrep again, so a single failed probe does not keep the session on GNU grep. It
 also tries again as soon as the ripgrep binary on `PATH` changes.
 
-## ⏱️ Benchmark against the built-in `grep`
+## Benchmark: 1.1.0 vs. OpenCode 1.18.32
 
 Times in milliseconds, lower is better, for the built-in tool from the OpenCode
 1.18.32 source and this plugin at 1.1.0. Both were called in process with the same
@@ -149,11 +161,11 @@ two Bun versions differ by less than 2 ms on every row.
 Both sides run ripgrep. A search that walks the whole repository takes 34 to 42 ms
 either way. On searches limited to `*.ts` the plugin is 1.9× to 2.1× faster, and
 on the 13 MB log 2.8× to 3.2×.
-The [repository benchmark](https://github.com/dhaern/better-opencode-tools#readme)
+The [repository benchmark](https://github.com/dhaern/better-opencode-tools#benchmarks)
 compares the 2.0.0 plugins with OpenCode 2.5.1. Its bgrep column used a local
 version-check patch that 2.1.0 no longer needs.
 
-## ⚠️ Known limitations
+## Known limitations
 
 - The GNU grep fallback is slower. It handles simple filename globs and warns
   when it cannot apply a path filter such as `v2/*.ts`.
@@ -168,7 +180,7 @@ version-check patch that 2.1.0 no longer needs.
   when the search process exits quickly. Use `max_results` and the filters to keep
   results small.
 
-## 🧪 Development
+## Development
 
 ```bash
 bun run typecheck

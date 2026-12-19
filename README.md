@@ -1,43 +1,173 @@
-# 🛠️ Better OpenCode Tools
+<h1>
+  <a href="assets/logo.svg" title="Better OpenCode Tools logo">
+    <picture>
+      <source media="(max-width: 560px)" srcset="assets/hero-mobile.svg">
+      <img src="assets/hero.svg" width="100%" alt="Better OpenCode Tools: glob, grep and read plugins for OpenCode 1.x and 2.x">
+    </picture>
+  </a>
+</h1>
 
-[![betterglob](https://img.shields.io/npm/v/opencode-betterglob?label=betterglob)](https://www.npmjs.com/package/opencode-betterglob)
-[![bettergrep](https://img.shields.io/npm/v/opencode-bettergrep?label=bettergrep)](https://www.npmjs.com/package/opencode-bettergrep)
-[![betterread](https://img.shields.io/npm/v/opencode-betterread?label=betterread)](https://www.npmjs.com/package/opencode-betterread)
-[![License: MIT](https://img.shields.io/github/license/dhaern/better-opencode-tools)](./LICENSE)
+[Install](#install) · [Tools](#tools) · [Limits](#output-budget) · [Benchmarks](#benchmarks)
 
-Three OpenCode plugins that replace the built-in `glob`, `grep` and `read` tools.
-Each plugin registers under the original tool ID and loads in both OpenCode
-1.x and 2.x. See [Compatibility](#-compatibility).
+Replace OpenCode's built-in `glob`, `grep` or `read` independently. Each
+plugin keeps the original tool ID and adds its own options.
 
-Each plugin is published on its own. Install only the ones you want.
+**Example:** What's the default result limit for `grep`? In the
+[bettergrep package](./packages/opencode-bettergrep), the agent finds the
+constants file, locates the setting and reads just two lines.
 
-| Plugin | Replaces | What it does |
-| --- | --- | --- |
-| [`opencode-betterglob`](./packages/opencode-betterglob) | `glob` | File discovery with `bgrep --files` or `rg --files`, a default limit of 500 paths, mtime or path sorting and a hard deadline. |
-| [`opencode-bettergrep`](./packages/opencode-bettergrep) | `grep` | Content search across files and directories, with root-relative ripgrep filters and a GNU grep fallback. |
-| [`opencode-betterread`](./packages/opencode-betterread) | `read` | Text, directories, notebooks, images, PDFs, audio, video and virtual skills on supported hosts. Local reads use the [configured output budget](#%EF%B8%8F-output-budget). |
+<picture>
+  <source media="(max-width: 560px) and (prefers-reduced-motion: reduce)" srcset="assets/workflow-mobile.svg#still">
+  <source media="(max-width: 560px)" srcset="assets/workflow-mobile.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/workflow.svg#still">
+  <img src="assets/workflow.svg" width="100%" alt="glob finds src/tools/grep/constants.ts. grep locates DEFAULT_GREP_LIMIT on line 16. read shows the default of 300 results and maximum of 5,000.">
+</picture>
 
-## 🎯 What you notice in use
+## Install
 
-- Use `offset: -1` to read the last line of a file. When a local read hits
-  the `tool_output` budget, it tells the model which offset to use next.
-  A single line larger than the budget is reported by number.
-- With `grep`, pass several directories in `paths` and use a filter like
-  `include: "src/*.ts"` to search each directory's `src` folder. All roots
-  share one result limit and deadline.
-- Every search process has a deadline and is killed on timeout or cancellation.
-  `glob` launches the search directly in its own process group on POSIX and signals
-  the group: SIGTERM on the first path beyond the limit, SIGKILL after 250 ms
-  if it has not closed.
-- `grep` breaks mtime ties by raw path bytes. `read` sorts directory entries
-  by UTF-16 code units, independent of the system locale.
-- The GNU grep fallback runs with `LC_ALL=C.UTF-8` and an empty `LANGUAGE`, so
-  its output parses the same on a machine with a translated locale. If ripgrep
-  fails once, the plugin tries it again after 10 minutes instead of staying on
-  GNU grep for the rest of the session.
-- All three plugins load `effect` only when needed. `glob` also defers loading
-  `which` and `proper-lockfile`. Cold start of `read` dropped from about
-  260 ms to about 70 ms.
+**OpenCode 2.x** (from 2.2.2): add the packages you want to
+[`plugins`](https://opencode.ai/docs/plugins) in your project or global
+`opencode.json` or `opencode.jsonc`. Keep any other plugins already listed.
+
+```json
+{
+  "plugins": [
+    "opencode-betterglob",
+    "opencode-bettergrep",
+    "opencode-betterread"
+  ]
+}
+```
+
+OpenCode installs missing packages. On Bun hosts running Linux or macOS,
+`glob` needs `node` on `PATH` to validate or install ripgrep.
+
+<details>
+<summary>OpenCode 1.x (from 1.19.5) and manual npm installation</summary>
+
+To install the packages yourself, run:
+
+```bash
+npm install opencode-betterglob opencode-bettergrep opencode-betterread
+```
+
+OpenCode 1.x uses the singular `plugin` key:
+
+```json
+{
+  "plugin": [
+    "opencode-betterglob",
+    "opencode-bettergrep",
+    "opencode-betterread"
+  ]
+}
+```
+
+</details>
+
+<details>
+<summary>Run from a local checkout</summary>
+
+```bash
+git clone https://github.com/dhaern/better-opencode-tools.git
+cd better-opencode-tools
+bun install
+bun run build
+```
+
+Point each entry at its package directory. Replace `/path/to` with the
+actual parent directory. Use `plugin` instead of `plugins` on OpenCode 1.x.
+
+```json
+{
+  "plugins": [
+    "file:///path/to/better-opencode-tools/packages/opencode-betterglob",
+    "file:///path/to/better-opencode-tools/packages/opencode-bettergrep",
+    "file:///path/to/better-opencode-tools/packages/opencode-betterread"
+  ]
+}
+```
+
+</details>
+
+## Tools
+
+Each package has its own release. Follow the tool name for arguments,
+examples and platform-specific behavior, or the version for npm.
+
+| Tool | Package | What changes |
+|---|---|---|
+| [glob](./packages/opencode-betterglob) | [2.1.0](https://www.npmjs.com/package/opencode-betterglob) | Find files with `bgrep --files` or `rg --files`. Get up to 500 paths by default, newest first, or sort by path. |
+| [grep](./packages/opencode-bettergrep) | [2.2.0](https://www.npmjs.com/package/opencode-bettergrep) | Search multiple files and directories with one deadline and one result limit. Return matching lines, paths or counts. |
+| [read](./packages/opencode-betterread) | [2.0.0](https://www.npmjs.com/package/opencode-betterread) | Page through text, directories and notebooks. Read images, PDFs, audio, video and, on supported hosts, virtual skill files. |
+
+### Try it in a session
+
+- **Find recent changes.** Ask `glob` for `**/*.ts` with `limit: 10`. If order
+  doesn't matter, use `sort_by: "none"` to skip the modification-time sort.
+- **Search several packages.** Give `grep` the package directories in `paths`
+  and set `include: "src/*.ts"`. The filter applies to each root's `src`
+  directory. With the default `sort_by: "none"`, complete results follow a
+  stable path-key order. A search cut short by its budget can vary between runs.
+- **Read the end of a log.** Use `offset: -1` for the last line or `-20` for
+  the last 20. When a page hits the output budget, `read` gives the next offset
+  and identifies any line too large to fit.
+
+## Output budget
+
+`glob` takes `limit` per call. `grep` takes `max_results` (300 by default,
+5,000 at most). It counts matches in `content` mode and files in the other
+two modes. These limits are separate from OpenCode's own output truncation.
+
+Local `read` calls default to **2,000 lines and 51,200 bytes** if settings are
+missing or invalid. On OpenCode 2.2.6 and later, `skill://` reads use the
+host's own defaults and budgets.
+
+<details>
+<summary>Change the local read budget on OpenCode 2.x or 1.x</summary>
+
+**OpenCode 2.x** passes plugin options rather than the top-level config.
+Replace the `opencode-betterread` string in `plugins` with this object:
+
+```json
+{
+  "plugins": [
+    {
+      "package": "opencode-betterread",
+      "options": {
+        "tool_output": { "max_lines": 4000, "max_bytes": 153600 }
+      }
+    }
+  ]
+}
+```
+
+**OpenCode 1.x** reads `tool_output` at the top level:
+
+```json
+{
+  "tool_output": {
+    "max_lines": 4000,
+    "max_bytes": 153600
+  }
+}
+```
+
+For older configs using a `[package, options]` tuple, the equivalent local
+entry is shown below. OpenCode 1.x accepts this form but still reads the
+top-level block.
+
+```json
+{
+  "plugin": [
+    ["file:///path/to/opencode-betterread", {
+      "tool_output": { "max_lines": 4000, "max_bytes": 153600 }
+    }]
+  ]
+}
+```
+
+</details>
 
 ## Search engines
 
@@ -45,7 +175,11 @@ From 2.1.0, `grep` and `glob` prefer [bgrep](https://blood-lang.org/bgrep)
 when they find a working `bgrep` (`bgrep.exe` on Windows) on `PATH`. Otherwise
 they use ripgrep, with the usual managed installation if needed. `glob` asks
 for `install_ripgrep` before downloading rg. `grep` can fall back to GNU grep.
-The `backend` metadata identifies the engine that ran.
+The `backend` metadata identifies the engine that ran. A managed ripgrep
+download requires network access.
+
+<details>
+<summary>Background updates, engine differences and process limits</summary>
 
 Each plugin checks blood-lang.org for updates in the background the first time
 it selects bgrep. It verifies the release checksums and executable version
@@ -62,14 +196,73 @@ flag, rg 16.0.0 treats NUL bytes as line breaks. bgrep 0.1.7 returns the result
 rg gives with memory mapping, so line numbers and snippets can differ.
 In `glob`, files with identical modification times may appear in a different order.
 
-## ⏱️ Benchmark against the built-in tools
+The GNU grep fallback runs with `LC_ALL=C.UTF-8` and an empty `LANGUAGE` so
+its output parses consistently across locales. After a failed ripgrep probe,
+`grep` retries ripgrep after 10 minutes or when the executable on `PATH` changes.
 
-Timings of the built-in `read`, `grep` and `glob` from OpenCode 2.5.1 and of the
-three plugins at 2.0.0, measured on two machines over the same files. Times are in
-milliseconds and lower is better. Per-release notes are on the
-[Releases page](https://github.com/dhaern/better-opencode-tools/releases).
+Timeout or cancellation stops the search process. On POSIX, `glob` launches
+the search directly in its own process group and signals the group: SIGTERM
+on the first path beyond the limit, then SIGKILL after 250 ms if still running.
+On Windows, `glob` stops only the launched process.
 
-How it was measured:
+`grep` breaks modification-time ties by raw path bytes. `read` sorts directory
+entries by UTF-16 code units, independent of the system locale.
+
+</details>
+
+## Compatibility
+
+The plugins replace agent-facing tool calls only. They don't patch OpenCode
+internals. If multiple plugins register a tool ID, load order decides which
+one wins.
+
+**Nested instructions:** unlike the native reader, `read` can't attach a
+subproject's `AGENTS.md` when opening a file there. The plugin API doesn't
+expose the host's instruction resolver.
+
+<details>
+<summary>Plugin entry points and startup</summary>
+
+Each package exports `{ id, server, setup }` from the same entry point.
+OpenCode 1.x from 1.19.5 calls `server`. OpenCode 2.x from 2.2.2 calls
+`setup`, which replaces the built-in tool of the same name. The packages use
+`@opencode/plugin` only for types.
+
+All three plugins load `effect` only when needed. `glob` also defers loading
+`which` and `proper-lockfile`. In an earlier measurement, cold start for
+`read` dropped from about 260 ms to about 70 ms.
+
+</details>
+
+## Benchmarks
+
+<details>
+<summary>Grep 2.2.0: how the result limit affects model context</summary>
+
+[PR #29](https://github.com/dhaern/better-opencode-tools/pull/29) compared
+90 content searches across llama.cpp, OpenCode and Ollama. Lowering
+`max_results` from 500 to 300 reduced the average number of visible tokens
+from **5,167 to 4,242** per search (17.9% fewer). Seven of the 90 searches
+hit the 300-result limit without hitting the old one.
+
+Excluding very broad search terms, the results included the target line
+98.1% of the time at 500 and 96.1% at 300. This measures how much the model
+sees, not how fast the search runs.
+
+</details>
+
+### Timings: plugins 2.0.0 vs. OpenCode 2.5.1
+
+These tables compare the three plugins with the built-in tools on two
+machines using the same files. Times are in milliseconds. Lower is better.
+
+The bgrep column used a local patch. Both search plugins added native bgrep
+support in 2.1.0. Only `grep` moved to 2.2.0. The timings below predate those
+changes. See [Releases](https://github.com/dhaern/better-opencode-tools/releases)
+for notes on each version.
+
+<details>
+<summary>Method, machines and fixtures</summary>
 
 - Each tool is called in process with the same arguments, with no model or UI in
   between. The built-in tools run from the 2.5.1 source (`d98c6c18`) with
@@ -95,7 +288,10 @@ How it was measured:
   version check. The measured searches matched rg's `--json` and `--files`
   results. Version 2.1.0 supports bgrep without that patch.
 
-### `read`
+</details>
+
+<details>
+<summary>Read: text, large logs and directory listings</summary>
 
 | Case | Windows built-in | Windows plugin | Linux built-in | Linux plugin |
 | --- | ---: | ---: | ---: | ---: |
@@ -109,13 +305,16 @@ How it was measured:
 | Directory of 5,000 entries | 3.3 | 3.2 | 8.1 | 8.8 |
 | Missing file | 0.65 | 0.50 | 1.5 | 0.32 |
 
-Reading deep into the 13 MB log, from a positive offset or from the end, is 1.7×
-to 2× faster than the built-in on both machines. The other reads take under 2.2 ms
-on both sides, except the built-in on the 300 KB line under Linux, whose runs
-ranged from 1.2 to 11.7 ms. The 2,000-line file and the 5,000-entry directory are
-a tie or slightly in favor of the built-in.
+Reading deep into the 13 MB log, from a positive offset or from the end, was
+1.7× to 2× faster than the built-in on both machines. Other file reads took
+at most 2.2 ms on both sides, except the built-in on the 300 KB line under
+Linux, whose runs ranged from 1.2 to 11.7 ms. The 2,000-line file and the
+5,000-entry directory were a tie or slightly in favor of the built-in.
 
-### `grep`
+</details>
+
+<details>
+<summary>Grep: full scans and searches capped at 100 results</summary>
 
 | Case | Built-in | Plugin, rg | Plugin, bgrep |
 | --- | ---: | ---: | ---: |
@@ -139,7 +338,10 @@ the same time. The difference shows up when the search stops at 100 results: on
 Windows the built-in takes over 200 ms there and the plugin 16 to 26 ms. With
 bgrep, Linux was faster than rg on every case and Windows was even or slower.
 
-### `glob`
+</details>
+
+<details>
+<summary>Glob: 100 unsorted paths vs. the plugin defaults</summary>
 
 | Pattern | Built-in | Plugin, rg | Plugin, bgrep | Plugin defaults, rg | Plugin defaults, bgrep |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -163,105 +365,14 @@ every `glob` case on both machines. The plugin defaults return up to 500 paths
 sorted by modification time, which takes longer. Pass `sort_by: "none"` when
 order does not matter.
 
+</details>
+
 These figures leave out the host and the model, which add their own latency in a
 real session.
 
-## 🚀 Install
+## Development
 
-On Bun hosts on Linux and macOS, `opencode-betterglob` needs `node` on `PATH`
-to validate or install ripgrep.
-
-```bash
-npm install opencode-betterglob opencode-bettergrep opencode-betterread
-```
-
-Then list the plugins in your OpenCode config by package name:
-
-```json
-{
-  "plugin": [
-    "opencode-betterglob",
-    "opencode-bettergrep",
-    "opencode-betterread"
-  ]
-}
-```
-
-<details>
-<summary>Run from a local checkout instead</summary>
-
-```bash
-git clone https://github.com/dhaern/better-opencode-tools.git
-cd better-opencode-tools
-bun install
-bun run build
-```
-
-```json
-{
-  "plugin": [
-    "file:///path/to/better-opencode-tools/packages/opencode-betterglob",
-    "file:///path/to/better-opencode-tools/packages/opencode-bettergrep",
-    "file:///path/to/better-opencode-tools/packages/opencode-betterread"
-  ]
-}
-```
-
-</details>
-
-## ⚙️ Output budget
-
-On OpenCode v1, local reads take their limits from the `tool_output` block of
-your config. Raise them if you want larger windows per call:
-
-```json
-{
-  "tool_output": {
-    "max_lines": 4000,
-    "max_bytes": 153600
-  }
-}
-```
-
-OpenCode v2 does not pass its config to plugins, so there `read` takes the same
-block from the plugin options instead:
-
-```json
-{
-  "plugin": [
-    ["file:///path/to/opencode-betterread", {
-      "tool_output": { "max_lines": 4000, "max_bytes": 153600 }
-    }]
-  ]
-}
-```
-
-v1 accepts this tuple form too and keeps reading the top-level block.
-
-Missing or invalid values fall back to 2,000 lines and 51,200 bytes.
-On OpenCode 2.2.6 and later, `skill://` reads use the host's own defaults and
-budgets. `grep` and `glob` use per-call limits (`max_results` and `limit`).
-
-## ✅ Compatibility
-
-Each package loads in both hosts from the same entry. The default export is
-`{ id, server, setup }`: OpenCode 1.x from 1.19.5 calls `server`, and
-OpenCode 2.x from 2.2.2 calls `setup`, which replaces the built-in tool of
-the same name. `@opencode/plugin` is used for types only. The v2 differences are
-listed in each package's README.
-
-## ⚠️ Known limitations
-
-- Reading a file inside a subproject does not attach that subproject's nested
-  `AGENTS.md`. The native tool does, but the plugin API does not expose the host's
-  instruction resolver.
-- If several plugins register the same tool ID, OpenCode's plugin load order
-  decides which one wins.
-- Downloading a managed ripgrep binary requires network access.
-- The plugins replace the agent-facing tool calls only. They do not patch OpenCode
-  internals.
-
-## 🧪 Development
+See [Contributing](./CONTRIBUTING.md) for prerequisites. From the repository root:
 
 ```bash
 bun install
@@ -275,10 +386,15 @@ The root test script runs the shared tests under `internal/test` and each
 package's suite. Run these checks before opening a PR and keep changes inside
 the plugins unless a core change has been discussed first.
 
-Bugs, feature requests and questions go through the issue forms. A small workflow
-adds the plugin label and asks for whatever is missing from an incomplete report.
+Bugs, feature requests and questions go through the
+[issue forms](https://github.com/dhaern/better-opencode-tools/issues/new/choose).
+A workflow adds the plugin label and requests missing details.
+
+## Credits
 
 Thanks to [`oh-my-opencode-slim`](https://github.com/alvinunreal/oh-my-opencode-slim)
 for pushing the OpenCode plugin ecosystem forward and inspiring part of the
 standalone direction taken here. It is worth trying if you want a broader plugin
 setup.
+
+[MIT license](./LICENSE)
