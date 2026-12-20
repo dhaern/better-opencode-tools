@@ -9,6 +9,8 @@
 
 [Install](#install) · [Tools](#tools) · [Limits](#output-budget) · [Benchmarks](#benchmarks)
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/dhaern/better-opencode-tools/blob/main/LICENSE)
+
 Install just the plugins you need. Each replaces one built-in tool and keeps
 its name. Here's what changes compared with **OpenCode 2.6.4**.
 
