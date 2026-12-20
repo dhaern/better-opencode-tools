@@ -1,6 +1,6 @@
 # opencode-betterglob
 
-[Better OpenCode Tools](https://github.com/dhaern/better-opencode-tools) · [npm](https://www.npmjs.com/package/opencode-betterglob) · [MIT](https://github.com/dhaern/better-opencode-tools/blob/main/LICENSE)
+[Better OpenCode Tools](https://github.com/dhaern/better-opencode-tools) · [npm](https://www.npmjs.com/package/opencode-betterglob) · [MITNC-1.0](https://github.com/dhaern/better-opencode-tools/blob/main/LICENSE)
 
 Find files by name with OpenCode's existing `glob` tool ID. The plugin uses
 `bgrep --files` or `rg --files` and returns one matching path per line.

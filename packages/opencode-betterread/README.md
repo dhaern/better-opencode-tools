@@ -1,6 +1,6 @@
 # opencode-betterread
 
-[Better OpenCode Tools](https://github.com/dhaern/better-opencode-tools) · [npm](https://www.npmjs.com/package/opencode-betterread) · [MIT](https://github.com/dhaern/better-opencode-tools/blob/main/LICENSE)
+[Better OpenCode Tools](https://github.com/dhaern/better-opencode-tools) · [npm](https://www.npmjs.com/package/opencode-betterread) · [MITNC-1.0](https://github.com/dhaern/better-opencode-tools/blob/main/LICENSE)
 
 Read from the end of a log or page through a large file with OpenCode's
 existing `read` tool ID. The plugin numbers lines and gives the next offset

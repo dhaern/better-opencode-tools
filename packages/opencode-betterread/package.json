@@ -40,7 +40,7 @@
   "engines": {
     "node": ">=22"
   },
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "keywords": [
     "opencode",
     "opencode-plugin",
