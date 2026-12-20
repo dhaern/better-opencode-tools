@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" id="still" width="360" height="411" viewBox="0 0 360 411" role="img" aria-labelledby="title detail">
-  <title id="title">OpenCode 2.6.4 built-ins vs. Better OpenCode Tools</title>
+  <title id="title">OpenCode v2 built-ins vs. Better OpenCode Tools</title>
   <desc id="detail">Glob sorts by path or modification time. Grep supports bgrep, multiple paths and per-file counts. Read lets you set line and byte limits per page.</desc>
   <style>
     @media (prefers-reduced-motion: no-preference) {
@@ -35,7 +35,7 @@
   <path fill="#1b1b1b" d="M0 0H360V75H0Z"/>
   <g font-family="'Liberation Mono', 'Courier New', monospace" font-size="19" font-weight="bold">
     <text x="16" y="31" fill="#d0d0d0">OpenCode</text>
-    <text x="16" y="55" fill="#d0d0d0">2.6.4</text>
+    <text x="16" y="55" fill="#d0d0d0">v2</text>
     <text x="152" y="31" fill="#fff">Better</text>
     <text x="152" y="55" fill="#fff">OpenCode <tspan fill="#ff6375">Tools</tspan></text>
   </g>
