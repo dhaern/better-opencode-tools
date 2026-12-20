@@ -394,3 +394,5 @@ standalone direction taken here. It is worth trying if you want a broader plugin
 setup.
 
 [MIT license](./LICENSE)
+
+For language server navigation and diagnostics after edits in OpenCode V2, try [opencode-lsp-reborn](https://github.com/dhaern/opencode-lsp-reborn).
