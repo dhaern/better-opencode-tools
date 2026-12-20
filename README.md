@@ -393,6 +393,6 @@ for pushing the OpenCode plugin ecosystem forward and inspiring part of the
 standalone direction taken here. It is worth trying if you want a broader plugin
 setup.
 
-[MIT license](./LICENSE)
+[MITNC-1.0 license](./LICENSE)
 
 For language server navigation and diagnostics after edits in OpenCode V2, try [opencode-lsp-reborn](https://github.com/dhaern/opencode-lsp-reborn).

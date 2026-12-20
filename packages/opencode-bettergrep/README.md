@@ -1,6 +1,6 @@
 # opencode-bettergrep
 
-[Better OpenCode Tools](https://github.com/dhaern/better-opencode-tools) · [npm](https://www.npmjs.com/package/opencode-bettergrep) · [MIT](https://github.com/dhaern/better-opencode-tools/blob/main/LICENSE)
+[Better OpenCode Tools](https://github.com/dhaern/better-opencode-tools) · [npm](https://www.npmjs.com/package/opencode-bettergrep) · [MITNC-1.0](https://github.com/dhaern/better-opencode-tools/blob/main/LICENSE)
 
 Search file contents across several directories with OpenCode's existing
 `grep` tool ID. The plugin uses bgrep or ripgrep, with a GNU grep fallback.
