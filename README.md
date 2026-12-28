@@ -179,8 +179,8 @@ download requires network access.
 <details>
 <summary>Background updates, engine differences and process limits</summary>
 
-Each plugin checks blood-lang.org for updates in the background the first time
-it selects bgrep. It verifies the release checksums and executable version
+Each plugin checks anoma.ly for updates in the background the first time
+it selects bgrep. It verifies the release checksum and executable version
 before saving a newer copy in its own cache. Searches never wait for an update.
 Your installation stays unchanged. Removing bgrep from `PATH` disables both
 the cached copy and update checks.
