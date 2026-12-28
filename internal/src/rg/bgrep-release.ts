@@ -8,7 +8,7 @@ import {
 import { cacheDir, type SearchTool, serializeMetadata } from './cache-paths';
 import type { Release } from './release';
 
-const origin = 'https://blood-lang.org/releases/bgrep';
+const origin = 'https://anoma.ly';
 export const bgrepName = process.platform === 'win32' ? 'bgrep.exe' : 'bgrep';
 export function bgrepCache(tool: SearchTool) {
   const dir = join(cacheDir(tool), '..', 'bgrep');
@@ -16,7 +16,7 @@ export function bgrepCache(tool: SearchTool) {
   return { tool, dir, binary: bgrepName, metadata };
 }
 export type BgrepCache = ReturnType<typeof bgrepCache>;
-type Asset = { archive: string; url: string; sha256: string; size: number };
+type Asset = { url: string; sha256: string; size: number };
 
 export function newer(a: string, b: string) {
   const left = a.split('.').map(BigInt);
@@ -27,7 +27,7 @@ export function newer(a: string, b: string) {
 
 export async function bgrepTarget() {
   const { platform, arch } = process;
-  if (platform === 'win32' && arch === 'x64') return 'windows-x86_64';
+  if (platform === 'win32' && arch === 'x64') return 'windows-x64';
   if (platform === 'darwin' && arch === 'arm64') return 'macos-arm64';
   if (platform !== 'linux') return;
   const report = process.report?.getReport() as {
@@ -47,58 +47,51 @@ export async function bgrepTarget() {
       flags.has(f),
     ) &&
     (flags.has('abm') || flags.has('lzcnt'));
-  return v3 ? 'linux-x86_64' : 'linux-x86_64-baseline';
-}
-
-async function request(url: string) {
-  const response = await fetch(url, { redirect: 'error' });
-  if (!response.ok)
-    throw new Error(`bgrep update: HTTP ${response.status} for ${url}`);
-  return response;
+  return v3 ? 'linux-x64' : 'linux-x64-baseline';
 }
 
 export async function latestBgrep(
   current: string,
   key: string,
 ): Promise<(Release & { size: number }) | undefined> {
-  const manifest = (await (await request(`${origin}/latest.json`)).json()) as {
+  const manifest = `${origin}/release/bgrep/cli/stable.json`;
+  const response = await fetch(manifest, { redirect: 'error' });
+  if (!response.ok)
+    throw new Error(`bgrep update: HTTP ${response.status} for ${manifest}`);
+  const { schema, app, release } = (await response.json()) as {
     schema: number;
-    tool: string;
-    version: string;
-    sums_url: string;
-    targets?: Record<string, Asset>;
+    app: string;
+    release?: { version: string; targets?: Record<string, Asset> };
   };
-  const { version, sums_url, targets } = manifest;
-  const base = `${origin}/v${version}`;
+  const version = release?.version;
   if (
-    manifest.schema !== 1 ||
-    manifest.tool !== 'bgrep' ||
+    schema !== 1 ||
+    app !== 'bgrep' ||
     typeof version !== 'string' ||
-    !/^\d+\.\d+\.\d+$/.test(version) ||
-    sums_url !== `${base}/SHA256SUMS.txt`
+    !/^\d+\.\d+\.\d+$/.test(version)
   )
     throw new Error('Invalid bgrep release manifest');
-  const asset = targets?.[key];
+  const asset = release?.targets?.[key];
   if (!asset || !newer(version, current)) return;
-  const extension = key === 'windows-x86_64' ? 'zip' : 'tar.gz';
+  const extension = key === 'windows-x64' ? 'zip' : 'tar.gz';
   const assetName = `bgrep-${version}-${key}.${extension}`;
   const { url, size, sha256 } = asset;
   if (
-    asset.archive !== assetName ||
-    url !== `${base}/${assetName}` ||
     typeof sha256 !== 'string' ||
     !/^[0-9a-f]{64}$/.test(sha256) ||
+    url !== `/release/bgrep/files/${sha256}/${assetName}` ||
     !Number.isSafeInteger(size) ||
     size <= 0
   )
     throw new Error('Invalid bgrep release asset');
-  const sums = await (await request(sums_url)).text();
-  const matches = sums
-    .split(/\r?\n/)
-    .filter((line) => line.slice(66) === assetName);
-  if (matches.length !== 1 || matches[0] !== `${sha256}  ${assetName}`)
-    throw new Error('bgrep SHA256SUMS does not match the release manifest');
-  return { url, assetName, version, extension, archiveSha256: sha256, size };
+  return {
+    url: origin + url,
+    assetName,
+    version,
+    extension,
+    archiveSha256: sha256,
+    size,
+  };
 }
 
 export interface BgrepInstall extends ArchiveIO {

@@ -89,8 +89,8 @@ and in its cache, then asks for `install_ripgrep` before downloading rg.
 The `backend` metadata identifies the engine that ran.
 
 The first search that selects bgrep starts one background update check per
-plugin instance. For a newer release on blood-lang.org, glob checks the
-manifest against `SHA256SUMS.txt`, verifies the archive and runs `--version`
+plugin instance. For a newer release on anoma.ly, glob verifies the
+archive against the SHA-256 in the release manifest and runs `--version`
 before saving the executable in its own cache. Later searches use that copy
 only if its SHA-256 matches and it's newer than the bgrep on `PATH`. An offline
 or failed check doesn't interrupt searches. The plugin leaves your installation

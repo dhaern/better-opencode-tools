@@ -121,8 +121,8 @@ rg with `--no-mmap` returned just `GNU grep` on line 24,867. With memory mapping
 rg returned a 99-byte record on line 465, as did bgrep.
 
 The first search that selects bgrep starts one background update check per
-plugin instance. For a newer release on blood-lang.org, the plugin checks the
-manifest against `SHA256SUMS.txt`, verifies the archive and runs `--version`
+plugin instance. For a newer release on anoma.ly, the plugin verifies the
+archive against the SHA-256 in the release manifest and runs `--version`
 before publishing the executable in its own cache. Later searches use that
 copy only if its SHA-256 matches and it's newer than the bgrep on `PATH`.
 The plugin never replaces your binary. Removing it from `PATH` disables bgrep.

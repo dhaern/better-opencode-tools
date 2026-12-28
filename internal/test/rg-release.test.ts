@@ -23,39 +23,43 @@ describe('ripgrep release and archive', () => {
   const temps = createTempTracker();
   const isolate = trackRipgrepCache(() => bgrepCache('grep').dir);
   const version = '0.1.7';
-  const base = `https://blood-lang.org/releases/bgrep/v${version}`;
   const archive = `bgrep-${version}-linux-arm64.tar.gz`;
-  const url = `${base}/${archive}`;
   const sha256 = hash('sha256', 'a');
+  const path = `/release/bgrep/files/${sha256}/${archive}`;
   const release = {
     version,
     assetName: archive,
-    url,
+    url: `https://anoma.ly${path}`,
     extension: 'tar.gz' as const,
     size: 1,
     archiveSha256: sha256,
   };
 
-  test('bgrep checks numeric versions and matching release checksums before download', async () => {
+  test('bgrep checks numeric versions and the asset URL before download', async () => {
     expect(newer('0.10.0', '0.9.99')).toBe(true);
     expect(newer('0.9.9', '0.9.9')).toBe(false);
-    const fetch = spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(
-        Response.json({
-          schema: 1,
-          tool: 'bgrep',
-          version,
-          sums_url: `${base}/SHA256SUMS.txt`,
-          targets: {
-            'linux-arm64': { archive, url, size: release.size, sha256 },
-          },
-        }),
-      )
-      .mockResolvedValueOnce(new Response(`${'b'.repeat(64)}  ${archive}`));
-    await expect(latestBgrep('0.1.6', 'linux-arm64')).rejects.toThrow(
-      'SHA256SUMS',
+    let url = path;
+    const fetch = spyOn(globalThis, 'fetch').mockImplementation(
+      Object.assign(
+        async () =>
+          Response.json({
+            schema: 1,
+            app: 'bgrep',
+            release: {
+              version,
+              targets: { 'linux-arm64': { url, size: release.size, sha256 } },
+            },
+          }),
+        { preconnect: globalThis.fetch.preconnect },
+      ),
     );
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(await latestBgrep('0.1.6', 'linux-arm64')).toEqual(release);
+    expect(await latestBgrep('0.1.7', 'linux-arm64')).toBeUndefined();
+    url = `https://example.com${path}`;
+    await expect(latestBgrep('0.1.6', 'linux-arm64')).rejects.toThrow(
+      'release asset',
+    );
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 
   test('a bad staged version or a failed binary rename preserves the existing bgrep pair', async () => {
