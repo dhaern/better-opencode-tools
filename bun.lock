@@ -77,7 +77,7 @@
     },
     "packages/opencode-betterread": {
       "name": "opencode-betterread",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "dependencies": {
         "@opencode-ai/sdk": "1.19.6",
         "effect": "4.2.1",
