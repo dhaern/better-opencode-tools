@@ -13,7 +13,7 @@ test('registers one direct tool with described JSON schema and defaults', async 
   expect(tool.name).toBe('grep');
   expect(jsonSchema.input()).toHaveProperty(
     'properties.pattern.description',
-    'Regex pattern to search for in file contents.',
+    'Regex to match.',
   );
   expect((await parse({ pattern: 'needle' })).output_mode).toBe('content');
 });
