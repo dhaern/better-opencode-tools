@@ -95,9 +95,9 @@ examples and platform-specific behavior, or the version for npm.
 
 | Tool | Package | What changes |
 |---|---|---|
-| [glob](./packages/opencode-betterglob) | [2.1.0](https://www.npmjs.com/package/opencode-betterglob) | Find files with `bgrep --files` or `rg --files`. Get up to 500 paths by default, newest first, or sort by path. |
-| [grep](./packages/opencode-bettergrep) | [2.2.0](https://www.npmjs.com/package/opencode-bettergrep) | Search multiple files and directories with one deadline and one result limit. Return matching lines, paths or counts. |
-| [read](./packages/opencode-betterread) | [2.0.0](https://www.npmjs.com/package/opencode-betterread) | Page through text, directories and notebooks. Read images, PDFs, audio, video and, on supported hosts, virtual skill files. |
+| [glob](./packages/opencode-betterglob) | [2.3.0](https://www.npmjs.com/package/opencode-betterglob) | Find files with `bgrep --files` or `rg --files`. Get up to 500 paths by default, newest first, or sort by path. |
+| [grep](./packages/opencode-bettergrep) | [2.3.3](https://www.npmjs.com/package/opencode-bettergrep) | Search multiple files and directories with one deadline and one result limit. Return matching lines, paths or counts. |
+| [read](./packages/opencode-betterread) | [2.0.1](https://www.npmjs.com/package/opencode-betterread) | Page through text, directories and notebooks. Read images, PDFs, audio, video and, on supported hosts, virtual skill files. |
 
 ### Try it in a session
 
