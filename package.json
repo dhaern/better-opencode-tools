@@ -2,7 +2,7 @@
   "name": "better-opencode-tools",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
-  "version": "2.0.0",
+  "version": "2.3.3",
   "description": "Monorepo for standalone Better OpenCode tool plugins.",
   "packageManager": "bun@1.4.5",
   "workspaces": [

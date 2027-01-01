@@ -2,9 +2,7 @@ export const GREP_TOOL_ID = 'grep';
 export const RG_BINARY = 'rg';
 export const GREP_BINARY = 'grep';
 
-export const GREP_DESCRIPTION = `Local content search (bgrep or ripgrep, GNU grep fallback).
-
-Base args: pattern, path?, include?. Use for content/code search, not file name matching.`;
+export const GREP_DESCRIPTION = `Content search (bgrep/ripgrep, grep fallback). Not for file names.`;
 
 export const DEFAULT_GREP_TIMEOUT_MS = 80_000;
 export const MAX_GREP_TIMEOUT_MS = 140_000;
